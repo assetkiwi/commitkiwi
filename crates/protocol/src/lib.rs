@@ -184,7 +184,7 @@ pub enum Req {
     ClearStashes { repo: String },
     /// A remote's fetch URL (`Text`), a read.
     RemoteUrl { repo: String, name: String },
-    /// The commits as one `git format-patch` mailbox (oldest first, appliable with `git am`); merges have none.
+    /// The commits as one `git format-patch` mailbox (oldest first, appliable with `git am`); a merge stands for the commits it brought in.
     Patch { repo: String, oids: Vec<String> },
     // ---- M6 (merge tool, commit editing)
     /// An unmerged file for the merge tool: its index stages and the working-tree file (`Resp::Conflict`), a read.

@@ -658,10 +658,30 @@ fn patch(repo: &str, oids: &[String]) -> Result<String, String> {
     oids.iter().try_for_each(|o| check_oid(o))?;
     if oids.is_empty() { return Err("no commits".into()); }
     if oids.len() > MAX_COMMITS { return Err(format!("select at most {MAX_COMMITS} commits")); }
+    // A merge has no patch of its own: it stands for the commits it brought in (`M^1..M`).
+    // Its conflict resolution, if any, is lost: a mailbox cannot carry it.
+    let ids = |extra: &[&str]| {
+        let mut args = vec!["rev-list"];
+        args.extend(extra);
+        args.extend(oids.iter().map(String::as_str));
+        git(repo, &args)
+    };
+    let merges = ids(&["--no-walk", "--merges"])?;
+    let mut all: Vec<String> = ids(&["--no-walk", "--no-merges"])?.lines().map(str::to_string).collect();
+    // bounded per merge: one bringing in a whole imported history would otherwise be read in full before the cap
+    let max = format!("--max-count={}", MAX_COMMITS + 1);
+    for m in merges.lines() {
+        all.extend(git(repo, &["rev-list", "--topo-order", "--no-merges", &max, &format!("{m}^1..{m}")])?.lines().map(str::to_string));
+    }
+    // dedup keeping order: `--no-walk=sorted` sorts by date stably, so same-second commits keep this (children-first) order
+    let mut seen = std::collections::HashSet::new();
+    all.retain(|o| seen.insert(o.clone()));
+    if all.len() > MAX_COMMITS { return Err(format!("the selection holds more than {MAX_COMMITS} commits")); }
+    if all.is_empty() { return Err("the selected merges bring in no commits".into()); }
     // the selection comes in any order; `git am` wants oldest first.
-    // Merges dropped here: `format-patch -1 <merge>` would export the newest non-merge ancestor instead.
-    let mut args = vec!["rev-list", "--no-walk=sorted", "--no-merges"];
-    args.extend(oids.iter().map(String::as_str));
+    // shortcut: ids as arguments; at MAX_COMMITS ids (~41 KB) well under the OS argument limit.
+    let mut args = vec!["rev-list", "--no-walk=sorted"];
+    args.extend(all.iter().map(String::as_str));
     let sorted = git(repo, &args)?;
     // raw bytes against the cap, converted once at the end (lossy UTF-8 can grow, raw bytes cannot)
     let mut out = Vec::new();
@@ -670,7 +690,7 @@ fn patch(repo: &str, oids: &[String]) -> Result<String, String> {
         if cut { return Err(format!("the patch is larger than {} MB", MAX_BYTES >> 20)); }
         out.extend(bytes);
     }
-    if out.is_empty() { return Err("merge commits have no patch".into()); }
+    if out.is_empty() { return Err("the selected commits have no patch".into()); }
     Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
@@ -2575,33 +2595,40 @@ mod tests {
     }
 
     #[test]
-    fn patch_skips_selected_merges() {
+    fn patch_expands_selected_merges() {
         let t = tempfile::tempdir().unwrap();
         let d = t.path().to_str().unwrap();
+        let tick = std::cell::Cell::new(0);
         let g = |a: &[&str]| {
-            // isolated from the developer's config: no global hooks or commit signing
-            let o = Command::new("git").env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").arg("-C").arg(d)
+            // isolated from the developer's config (no global hooks or signing); rising dates make the order certain
+            tick.set(tick.get() + 1);
+            let o = Command::new("git").env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_COMMITTER_DATE", format!("{} +0000", 1_700_000_000 + tick.get() * 60)).arg("-C").arg(d)
                 .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]).args(a).output().unwrap();
             assert!(o.status.success(), "{a:?}: {}", String::from_utf8_lossy(&o.stderr));
             String::from_utf8_lossy(&o.stdout).trim().to_string()
         };
+        let commit = |file: &str, msg: &str| {
+            std::fs::write(t.path().join(file), format!("{msg}\n")).unwrap();
+            g(&["add", file]);
+            g(&["commit", "-q", "-m", msg]);
+            g(&["rev-parse", "HEAD"])
+        };
+        let subjects = |out: &str| out.lines().filter_map(|l| l.strip_prefix("Subject: [PATCH] ")).map(str::to_string).collect::<Vec<_>>();
         g(&["init", "-q", "-b", "main"]);
-        g(&["commit", "-q", "--allow-empty", "-m", "base"]);
+        commit("base", "base");
         g(&["checkout", "-q", "-b", "side"]);
-        std::fs::write(t.path().join("a"), "a\n").unwrap();
-        g(&["add", "a"]);
-        g(&["commit", "-q", "-m", "side work"]);
+        commit("a", "side one");
+        let two = commit("b", "side two");
         g(&["checkout", "-q", "main"]);
+        commit("m", "main work");
         g(&["merge", "-q", "--no-ff", "-m", "merge side", "side"]);
         let merge = g(&["rev-parse", "HEAD"]);
-        // a merge alone used to export its newest non-merge ancestor ("side work")
-        assert_eq!(patch(d, &[merge.clone()]).unwrap_err(), "merge commits have no patch");
-        std::fs::write(t.path().join("b"), "b\n").unwrap();
-        g(&["add", "b"]);
-        g(&["commit", "-q", "-m", "after"]);
-        let out = patch(d, &[merge, g(&["rev-parse", "HEAD"])]).unwrap();
-        assert_eq!(out.matches("Subject: [PATCH]").count(), 1);
-        assert!(out.contains("Subject: [PATCH] after") && !out.contains("side work"));
+        // a merge stands for the commits it brought in, not for its first parent's history
+        assert_eq!(subjects(&patch(d, std::slice::from_ref(&merge)).unwrap()), ["side one", "side two"]);
+        // overlap with an explicit pick is exported once, everything oldest first
+        let after = commit("c", "after");
+        assert_eq!(subjects(&patch(d, &[after, two, merge]).unwrap()), ["side one", "side two", "after"]);
     }
 
     #[test]
