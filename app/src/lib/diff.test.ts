@@ -32,6 +32,7 @@ test("headers before the first hunk are skipped; empty and binary patches", () =
   assert.equal(parseDiff("diff --git a/x b/x\nsimilarity index 100%\nrename from a\nrename to b\n").length, 0);
   assert.equal(parseDiff("").length, 0);
   assert.ok(isBinaryPatch("diff --git a/i.png b/i.png\nBinary files a/i.png and b/i.png differ\n"));
+  assert.ok(isBinaryPatch("diff --git a/i.png b/i.png\n@@ -1,2 +1,2 @@\n \x89PNG\n-IHDR\0\0\n+IHDR\0\x01\n"));
   assert.ok(!isBinaryPatch(patch));
 });
 

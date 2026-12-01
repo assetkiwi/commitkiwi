@@ -20,7 +20,8 @@ export function parseDiff(patch: string): DiffRow[] {
   return rows;
 }
 
-export const isBinaryPatch = (patch: string): boolean => /^Binary files .* differ$/m.test(patch);
+// A NUL byte also counts: a `diff` gitattribute (Drupal ships `*.png -text diff`) makes git print binaries as text.
+export const isBinaryPatch = (patch: string): boolean => /^Binary files .* differ$/m.test(patch) || patch.includes("\0");
 
 // ---- partial staging: build a patch containing only the picked lines ------------------------------------
 
