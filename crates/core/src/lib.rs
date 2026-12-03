@@ -6,7 +6,7 @@
 //! (100k commits < 300 ms to first page) is missed.
 use commitkiwi_protocol::*;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -658,40 +658,190 @@ fn patch(repo: &str, oids: &[String]) -> Result<String, String> {
     oids.iter().try_for_each(|o| check_oid(o))?;
     if oids.is_empty() { return Err("no commits".into()); }
     if oids.len() > MAX_COMMITS { return Err(format!("select at most {MAX_COMMITS} commits")); }
-    // A merge has no patch of its own: it stands for the commits it brought in (`M^1..M`).
-    // Its conflict resolution, if any, is lost: a mailbox cannot carry it.
+    // A merge has no patch of its own: it stands for the commits it brought in (`M^1..M`), followed by one patch with
+    // whatever the merge itself changed (conflict resolutions, edits made while merging), if anything.
     let ids = |extra: &[&str]| {
         let mut args = vec!["rev-list"];
         args.extend(extra);
         args.extend(oids.iter().map(String::as_str));
         git(repo, &args)
     };
-    let merges = ids(&["--no-walk", "--merges"])?;
-    let mut all: Vec<String> = ids(&["--no-walk", "--no-merges"])?.lines().map(str::to_string).collect();
+    let mut merges: Vec<String> = ids(&["--no-walk", "--merges"])?.lines().map(str::to_string).collect();
+    let picked: Vec<String> = ids(&["--no-walk", "--no-merges"])?.lines().map(str::to_string).collect();
     // bounded per merge: one bringing in a whole imported history would otherwise be read in full before the cap
     let max = format!("--max-count={}", MAX_COMMITS + 1);
-    for m in merges.lines() {
-        all.extend(git(repo, &["rev-list", "--topo-order", "--no-merges", &max, &format!("{m}^1..{m}")])?.lines().map(str::to_string));
+    // a selected merge inside another selected merge's range is already covered by the outer one: its commits are
+    // the outer's too, and its own changes land in the outer's patch (exporting both would apply them twice)
+    let selected: HashSet<String> = merges.iter().cloned().collect();
+    let mut inner = HashSet::new();
+    for m in &merges {
+        let found = git(repo, &["rev-list", "--merges", &max, &format!("{m}^1..{m}")])?;
+        // cut off, the scan could miss a selected merge (and apply its changes twice): refuse rather than guess
+        if found.lines().count() > MAX_COMMITS { return Err(format!("merge {} brings in more than {MAX_COMMITS} merges", &m[..8])); }
+        inner.extend(found.lines().filter(|x| x != m && selected.contains(*x)).map(str::to_string));
     }
+    merges.retain(|m| !inner.contains(m));
+    let mut brought: HashMap<String, HashSet<String>> = HashMap::new();
+    for m in &merges {
+        let list = git(repo, &["rev-list", "--topo-order", "--no-merges", &max, &format!("{m}^1..{m}")])?;
+        brought.insert(m.clone(), list.lines().map(str::to_string).collect());
+    }
+    let mut all: Vec<String> = picked.iter().chain(merges.iter().flat_map(|m| &brought[m])).cloned().collect();
     // dedup keeping order: `--no-walk=sorted` sorts by date stably, so same-second commits keep this (children-first) order
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     all.retain(|o| seen.insert(o.clone()));
     if all.len() > MAX_COMMITS { return Err(format!("the selection holds more than {MAX_COMMITS} commits")); }
-    if all.is_empty() { return Err("the selected merges bring in no commits".into()); }
-    // the selection comes in any order; `git am` wants oldest first.
+    // the selection comes in any order; `git am` wants oldest first. The merges are sorted along to place their patch.
     // shortcut: ids as arguments; at MAX_COMMITS ids (~41 KB) well under the OS argument limit.
     let mut args = vec!["rev-list", "--no-walk=sorted"];
-    args.extend(all.iter().map(String::as_str));
-    let sorted = git(repo, &args)?;
+    args.extend(all.iter().chain(&merges).map(String::as_str));
+    let sorted: Vec<String> = git(repo, &args)?.lines().rev().map(str::to_string).collect();
+    let pos: HashMap<&str, usize> = sorted.iter().enumerate().map(|(i, o)| (o.as_str(), i)).collect();
+
+    // each merge's own patch, emitted right after the last commit it brought in (or at its own place, if later)
+    let picked: HashSet<&String> = picked.iter().collect();
+    let mut extra: HashMap<usize, Vec<String>> = HashMap::new(); // position -> commits (made here) to format
+    let mut squashed = HashSet::new(); // brought-in commits replaced by their merge's squashed patch
+    // merges sharing commits replay them once each: bound the total (two git runs per step)
+    const MAX_REPLAY: usize = 4 * MAX_COMMITS;
+    if merges.iter().map(|m| brought[m].len()).sum::<usize>() > MAX_REPLAY {
+        return Err("the selected merges share too many commits: select fewer merges".into());
+    }
+    for m in &merges {
+        let mine: Vec<&String> = sorted.iter().filter(|o| brought[m].contains(*o)).collect();
+        let from = match replay(repo, m, &mine, MAX_BYTES)? {
+            Some(tree) => tree,
+            None => {
+                // the brought-in commits do not apply one after the other (so neither would `git am`): the merge
+                // becomes one patch from its first parent instead, which always applies there
+                let shared = mine.iter().find(|o| picked.contains(*o) || merges.iter().any(|x| x != m && brought[x].contains(**o)));
+                if let Some(o) = shared {
+                    return Err(format!("merge {} can only be exported on its own: its commits do not apply in order, \
+                        and {} is also part of the selection", &m[..8], &o[..8]));
+                }
+                squashed.extend(mine.iter().map(|o| o.to_string()));
+                git(repo, &["rev-parse", &format!("{m}^1^{{tree}}")])?.trim().to_string()
+            }
+        };
+        let to = git(repo, &["rev-parse", &format!("{m}^{{tree}}")])?.trim().to_string();
+        if from != to {
+            let at = mine.iter().map(|o| pos[o.as_str()]).chain([pos[m.as_str()]]).max().unwrap_or(0);
+            extra.entry(at).or_default().push(stand_in(repo, m, &from, &to)?);
+        }
+    }
+
+    // an empty commit has no diff, and `git am` stops at it ("Patch is empty"): it changes nothing, leave it out.
+    // Asked of git (a stat line or none), not read from the patch text, where a message can look like a diff.
+    let merges: HashSet<&String> = merges.iter().collect();
+    // `--root`/`--no-relative`: a root commit's stat (whatever log.showRoot says), for the whole tree (diff.relative)
+    let mut args = vec!["log", "--no-walk=unsorted", "--format=%H", "--shortstat", "--root", "--no-relative", "--no-ext-diff", "--no-textconv"];
+    let n = args.len();
+    args.extend(sorted.iter().filter(|o| !merges.contains(o) && !squashed.contains(*o)).map(String::as_str));
+    let mut changes = HashSet::new();
+    let mut last = "";
+    // with no ids, `git log` would show HEAD
+    let stats = if args.len() > n { git(repo, &args)? } else { String::new() };
+    for l in stats.lines() {
+        if valid_oid(l) { last = l; } else if l.contains(" changed") { changes.insert(last.to_string()); }
+    }
+
     // raw bytes against the cap, converted once at the end (lossy UTF-8 can grow, raw bytes cannot)
     let mut out = Vec::new();
-    for oid in sorted.lines().rev() {
-        let (bytes, cut) = git_capped(repo, &["format-patch", "--stdout", "-1", oid], MAX_BYTES.saturating_sub(out.len()), false)?;
-        if cut { return Err(format!("the patch is larger than {} MB", MAX_BYTES >> 20)); }
-        out.extend(bytes);
+    for (i, oid) in sorted.iter().enumerate() {
+        let own = changes.contains(oid);
+        for c in own.then_some(oid).into_iter().chain(extra.get(&i).into_iter().flatten()) {
+            let (bytes, cut) = git_capped(repo, &["format-patch", "--stdout", "-1", c], MAX_BYTES.saturating_sub(out.len()), false)?;
+            if cut { return Err(format!("the patch is larger than {} MB", MAX_BYTES >> 20)); }
+            out.extend(bytes);
+        }
     }
     if out.is_empty() { return Err("the selected commits have no patch".into()); }
     Ok(String::from_utf8_lossy(&out).into_owned())
+}
+
+/// The tree `git am` would reach applying `commits` (oldest first) on merge `m`'s first parent, or None when one of
+/// them does not apply. Done like `git am` does (`git apply` on each commit's diff), in a throwaway index: the
+/// worktree, the real index and the refs are never touched; only objects are written.
+fn replay(repo: &str, m: &str, commits: &[&String], max_bytes: usize) -> Result<Option<String>, String> {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    // a private folder (0700, must not exist yet: never someone else's file or symlink in a shared /tmp), removed
+    // even on a panic. Absolute: git runs with `-C repo`, a relative TMPDIR would put the index inside the repository
+    struct Gone(std::path::PathBuf);
+    impl Drop for Gone {
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+    }
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let dir = std::path::absolute(std::env::temp_dir().join(format!("commitkiwi-patch-{}-{n}-{nanos}", std::process::id())))
+        .map_err(|e| e.to_string())?;
+    std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700).create(&dir)
+        .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let dir = Gone(dir);
+    let index = dir.0.join("index");
+    let env = [("GIT_INDEX_FILE", index.to_string_lossy().into_owned())];
+    git_with(repo, &["read-tree", &format!("{m}^1")], None, &env)?;
+    for c in commits {
+        // a root commit (unrelated history) diffs against the empty tree
+        let args = ["diff-tree", "-p", "--binary", "--full-index", "--root", "--no-ext-diff", "--no-textconv", c.as_str()];
+        let (diff, cut) = git_capped(repo, &args, max_bytes, false)?;
+        if cut { return Err(format!("the patch is larger than {} MB", max_bytes >> 20)); }
+        if diff.is_empty() { continue; }
+        match git_with(repo, &["apply", "--cached", "--whitespace=nowarn", "-"], Some(&diff), &env) {
+            Ok(_) => {}
+            // git apply's own refusals ("error: ... patch does not apply", "already exists in index", ...);
+            // anything else (cannot run git, a broken repository) is a real failure, not a reason to squash
+            Err(e) if !e.contains("fatal:") && !e.starts_with("cannot run git") => return Ok(None),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(Some(git_with(repo, &["write-tree"], None, &env)?.trim().to_string()))
+}
+
+/// A throwaway commit `from` -> `to` carrying merge `m`'s message and author, so `format-patch` can write it out.
+/// Dangling, like any unreferenced object: `git gc` prunes it.
+fn stand_in(repo: &str, m: &str, from: &str, to: &str) -> Result<String, String> {
+    let who = git(repo, &["log", "-1", "--format=%an%x00%ae%x00%ad", "--date=raw", m])?;
+    let mut f = who.trim_end_matches('\n').split('\0').map(str::to_string);
+    let (name, email, date) = (f.next().unwrap_or_default(), f.next().unwrap_or_default(), f.next().unwrap_or_default());
+    // git refuses an empty name, which an imported merge can have
+    let name = if name.trim().is_empty() { "unknown".to_string() } else { name };
+    // the committer is never shown in a patch: set it too, so a repo without user.name still works
+    let env = [("GIT_AUTHOR_NAME", name.clone()), ("GIT_AUTHOR_EMAIL", email.clone()), ("GIT_AUTHOR_DATE", date.clone()),
+        ("GIT_COMMITTER_NAME", name), ("GIT_COMMITTER_EMAIL", email), ("GIT_COMMITTER_DATE", date)];
+    let base = git_with(repo, &["commit-tree", "--no-gpg-sign", from], Some(b"base"), &env)?;
+    let msg = git_bytes(repo, &["log", "-1", "--format=%B", m])?;
+    Ok(git_with(repo, &["commit-tree", "--no-gpg-sign", "-p", base.trim(), to], Some(&msg), &env)?.trim().to_string())
+}
+
+/// A read-mode git call (no hooks, no filters) with extra environment and optional stdin.
+fn git_with(repo: &str, args: &[&str], input: Option<&[u8]>, env: &[(&str, String)]) -> Result<String, String> {
+    use std::io::Write;
+    let mut cmd = git_cmd(repo, true);
+    cmd.args(args).envs(env.iter().map(|(k, v)| (k, v))).stdout(Stdio::piped()).stderr(Stdio::piped());
+    if input.is_some() {
+        cmd.stdin(Stdio::piped());
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("cannot run git: {e}"))?;
+    // these commands read all of their input before writing anything, so writing first cannot deadlock
+    let wrote = match (input, child.stdin.take()) {
+        (Some(data), Some(mut stdin)) => stdin.write_all(data),
+        _ => Ok(()),
+    }; // stdin dropped (closed) here
+    let out = child.wait_with_output().map_err(|e| e.to_string())?; // always reaped, even when writing failed
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    wrote.map_err(|e| e.to_string())?;
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Like `git`, but stdout as raw bytes (a binary diff, a message in another encoding).
+fn git_bytes(repo: &str, args: &[&str]) -> Result<Vec<u8>, String> {
+    let out = git_cmd(repo, true).args(args).output().map_err(|e| format!("cannot run git: {e}"))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    Ok(out.stdout)
 }
 
 fn open(path: &str) -> Result<RepoInfo, String> {
@@ -2628,7 +2778,77 @@ mod tests {
         assert_eq!(subjects(&patch(d, std::slice::from_ref(&merge)).unwrap()), ["side one", "side two"]);
         // overlap with an explicit pick is exported once, everything oldest first
         let after = commit("c", "after");
-        assert_eq!(subjects(&patch(d, &[after, two, merge]).unwrap()), ["side one", "side two", "after"]);
+        assert_eq!(subjects(&patch(d, &[after, two.clone(), merge.clone()]).unwrap()), ["side one", "side two", "after"]);
+
+        // the real test of a patch: `git am` on the merge's first parent ends at exactly the merge's tree
+        let mbox = t.path().join("x.mbox");
+        let am_reaches = |m: &str, out: &str| {
+            std::fs::write(&mbox, out).unwrap();
+            g(&["checkout", "-q", "--detach", &format!("{m}^1")]);
+            g(&["am", "-q", mbox.to_str().unwrap()]);
+            let (got, want) = (g(&["rev-parse", "HEAD^{tree}"]), g(&["rev-parse", &format!("{m}^{{tree}}")]));
+            g(&["checkout", "-q", "main"]);
+            got == want
+        };
+        assert!(am_reaches(&merge, &patch(d, std::slice::from_ref(&merge)).unwrap()));
+
+        // an evil merge (an edit made while merging) gets one more patch: its own changes, under its message
+        g(&["checkout", "-q", "-b", "side2", "main~1"]);
+        commit("e", "side2 one");
+        g(&["checkout", "-q", "main"]);
+        g(&["merge", "-q", "--no-ff", "--no-commit", "side2"]);
+        std::fs::write(t.path().join("base"), "edited while merging\n").unwrap();
+        g(&["commit", "-q", "-am", "merge side2"]);
+        let evil = g(&["rev-parse", "HEAD"]);
+        let out = patch(d, std::slice::from_ref(&evil)).unwrap();
+        assert_eq!(subjects(&out), ["side2 one", "merge side2"]);
+        assert!(am_reaches(&evil, &out), "{out}");
+
+        // a resolved conflict: the brought-in commits do not apply on the first parent, so the merge is one patch
+        g(&["checkout", "-q", "-b", "side3", "main"]);
+        let theirs = commit("c", "theirs");
+        g(&["checkout", "-q", "main"]);
+        commit("c", "ours");
+        assert!(Command::new("git").arg("-C").arg(d).args(["-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "side3"]).output().unwrap().status.code() != Some(0));
+        std::fs::write(t.path().join("c"), "resolved\n").unwrap();
+        g(&["commit", "-q", "-am", "merge side3"]);
+        let resolved = g(&["rev-parse", "HEAD"]);
+        let out = patch(d, std::slice::from_ref(&resolved)).unwrap();
+        assert_eq!(subjects(&out), ["merge side3"]);
+        assert!(am_reaches(&resolved, &out), "{out}");
+        // ...which cannot also carry one of those commits on its own
+        assert!(patch(d, &[resolved, theirs]).unwrap_err().contains("on its own"));
+
+        // nested: an evil merge inside another selected merge's range is covered by the outer one, not applied twice
+        g(&["checkout", "-q", "-b", "outer", "main"]);
+        commit("o", "outer one");
+        g(&["checkout", "-q", "-b", "sub", "main"]);
+        commit("s", "sub one");
+        g(&["checkout", "-q", "outer"]);
+        g(&["merge", "-q", "--no-ff", "--no-commit", "sub"]);
+        std::fs::write(t.path().join("o"), "edited in the inner merge\n").unwrap();
+        g(&["commit", "-q", "-am", "merge sub"]);
+        let inner = g(&["rev-parse", "HEAD"]);
+        // an empty commit has no patch: `git am` would stop at it
+        g(&["commit", "-q", "--allow-empty", "-m", "empty"]);
+        g(&["checkout", "-q", "main"]);
+        g(&["merge", "-q", "--no-ff", "-m", "merge outer", "outer"]);
+        let outer = g(&["rev-parse", "HEAD"]);
+        let out = patch(d, &[inner, outer.clone()]).unwrap();
+        assert_eq!(subjects(&out), ["outer one", "sub one", "merge outer"]);
+        assert!(am_reaches(&outer, &out), "{out}");
+
+        // an unrelated history: its root commit has a patch, even where log.showRoot is off
+        g(&["config", "log.showRoot", "false"]);
+        g(&["checkout", "-q", "--orphan", "other"]);
+        g(&["rm", "-rfq", "."]);
+        commit("r", "other root");
+        g(&["checkout", "-q", "main"]);
+        g(&["merge", "-q", "--no-ff", "--allow-unrelated-histories", "-m", "merge other", "other"]);
+        let unrelated = g(&["rev-parse", "HEAD"]);
+        let out = patch(d, std::slice::from_ref(&unrelated)).unwrap();
+        assert_eq!(subjects(&out), ["other root"]);
+        assert!(am_reaches(&unrelated, &out), "{out}");
     }
 
     #[test]
