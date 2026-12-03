@@ -72,11 +72,12 @@
   }
 </script>
 
-{#snippet header(key: string, title: string, n: number, gear?: (e: MouseEvent) => void)}
+{#snippet header(key: string, title: string, n: number, gear?: (e: MouseEvent) => void, mag = false)}
   <div class="sh" role="presentation" oncontextmenu={sectionMenu(key)}>
     <button class="st" aria-expanded={!closed.has(key)} onclick={() => flip(closed, key)}>
       <svg class="i chev" class:open={!closed.has(key)}><use href="#i-chevron" /></svg>{title} ({n})
     </button>
+    {#if mag}<button class="ib mag" class:on={filter} aria-label="Filter locations" title="Filter locations" aria-pressed={filter} onclick={() => runCommand("toggle_ref_filter")}><svg class="i"><use href="#i-search" /></svg></button>{/if}
     {#if gear}<button class="ib gear" aria-label="{title} options" title="{title} options" onclick={gear}><svg class="i"><use href="#i-gear" /></svg></button>{/if}
   </div>
 {/snippet}
@@ -104,7 +105,7 @@
 
 {#snippet refSection(key: RefKind, title: string, items: RefItem[])}
   {#if items.length || !filtering}
-    {@render header(key, title, items.length, key === "branch" ? sectionMenu("branch") : undefined)}
+    {@render header(key, title, items.length, key === "branch" ? sectionMenu("branch") : undefined, key === "branch")}
     {#if !closed.has(key)}
       <ul>{@render refNodes(key, refTree(items.slice(0, CAP)), 0)}
         {#if items.length > CAP}<li class="more">+{items.length - CAP} more (use the filter)</li>{/if}

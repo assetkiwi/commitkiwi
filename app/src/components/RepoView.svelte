@@ -1110,7 +1110,6 @@
   {#if consoleOpen}<Console repo={tab.id} />{/if}
   {#each columns as col (col.join())}
     {@const t = visible(col)}
-    {@const filterable = t === "locations" || t === "files"}
     <aside class="left col-{col.length > 1 ? 'tabs' : col[0]}">
       <div class="colbar">
         {#if col.length > 1}
@@ -1119,10 +1118,6 @@
           </div>
         {:else}
           <div class="colhead">{CAPTION[t]}</div>
-        {/if}
-        {#if filterable}
-          <button class="ib mag" class:on={filters[t as "locations" | "files"]} aria-label="Filter {CAPTION[t]}" title="Filter {CAPTION[t]}"
-            onclick={() => runCommand(t === "locations" ? "toggle_ref_filter" : "toggle_files_filter")}><svg class="i"><use href="#i-search" /></svg></button>
         {/if}
       </div>
       {#if t === "locations"}

@@ -13,6 +13,7 @@
   import FileTree from "./FileTree.svelte";
   import { showContextMenu } from "../lib/mainMenu";
   import { FILE, commitFileMenu, workFileMenu } from "../lib/contextMenus";
+  import { runCommand } from "../lib/commands";
 
   const CAP = 1000; // rows per list
   let { tab, mode = $bindable(), filter = false, onfilterclose = () => {}, work, showWork, commit, from, treeOid, current, onworkfile, oncommitfile, onopen }: {
@@ -47,6 +48,8 @@
     ["untracked", "UNTRACKED", files.filter((f) => f.kind === "untracked"), false],
     ["staged", "STAGED", files.filter((f) => f.kind === "changed" && f.index !== "."), true],
   ]);
+  /** the section header that carries the filter button: the first one shown */
+  const firstKey = $derived(mode === "tree" ? "tree" : showWork ? sections.find((x) => x[2].length)?.[0] : "changes");
   let detail = $state.raw<Detail | null>(null);
   let error = $state("");
   $effect(() => {
@@ -82,6 +85,16 @@
   const treeMenu = (e: MouseEvent, p: string) => showContextMenu(e, FILE, { path: p, commit: treeOid, exists: true, tracked: true });
 </script>
 
+{#snippet sec(key: string, title: string, count: number | string)}
+  <div class="fsh">
+    <button class="fsec" aria-expanded={!closed.has(key)} onclick={() => flip(key)}>
+      <svg class="i chev" class:open={!closed.has(key)}><use href="#i-chevron" /></svg>{title} ({count})
+    </button>
+    <!-- the filter lives in the first section header so the Locations/Commits/Files tabs keep one width -->
+    {#if key === firstKey}<button class="ib mag" class:on={filter} aria-label="Filter files" title="Filter files" aria-pressed={filter} onclick={() => runCommand("toggle_files_filter")}><svg class="i"><use href="#i-search" /></svg></button>{/if}
+  </div>
+{/snippet}
+
 {#snippet path(p: string)}
   {@const cut = app.prefs.path_truncation}
   {#if cut === "end"}<span class="t" title={p}>{p}</span>
@@ -106,9 +119,7 @@
       {#each sections as [key, title, list, staged] (key)}
         {@const shown = list.filter((f) => match(f.path))}
         {#if list.length}
-          <button class="fsec" aria-expanded={!closed.has(key)} onclick={() => flip(key)}>
-            <svg class="i chev" class:open={!closed.has(key)}><use href="#i-chevron" /></svg>{title} ({shown.length})
-          </button>
+          {@render sec(key, title, shown.length)}
           {#if !closed.has(key)}
             {#each shown.slice(0, CAP) as f (f.path)}
               <button class="fr" class:sel={current === `${staged ? "s" : "u"}:${f.path}`} onclick={() => onworkfile(f.path, staged)} oncontextmenu={(e) => menu(e, workFileMenu(f, staged))} aria-label={f.path}>{@render path(f.path)}</button>
@@ -121,9 +132,7 @@
       {:else if !detail}{#if !error}<p class="hint pad">Loading…</p>{/if}
       {:else}
         {@const shown = detail.files.filter((f) => match(f.path))}
-        <button class="fsec" aria-expanded={!closed.has("changes")} onclick={() => flip("changes")}>
-          <svg class="i chev" class:open={!closed.has("changes")}><use href="#i-chevron" /></svg>CHANGES ({shown.length})
-        </button>
+        {@render sec("changes", "CHANGES", shown.length)}
         {#if !closed.has("changes")}
           {#each shown.slice(0, CAP) as f (f.path)}
             <button class="fr" class:sel={current === `c:${f.path}`} onclick={() => oncommitfile(f.path)} oncontextmenu={(e) => menu(e, commitFileMenu(f, commit.oid, from?.oid ?? null, false))} aria-label={f.path}>{@render path(f.path)}</button>
@@ -131,9 +140,7 @@
         {/if}
       {/if}
     {:else if treeOid}
-      <button class="fsec" aria-expanded={!closed.has("tree")} onclick={() => flip("tree")}>
-        <svg class="i chev" class:open={!closed.has("tree")}><use href="#i-chevron" /></svg>TREE ({found ? found.length : all ? all.length : "…"})
-      </button>
+      {@render sec("tree", "TREE", found ? found.length : all ? all.length : "…")}
       {#if !closed.has("tree")}
         {#if found}
           {#each found.slice(0, CAP) as p (p)}<button class="fr" class:sel={treeSel === p} onclick={() => onopen(p)} oncontextmenu={(e) => treeMenu(e, p)} aria-label={p}>{@render path(p)}</button>{/each}
