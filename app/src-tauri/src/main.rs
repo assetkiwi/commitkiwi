@@ -716,6 +716,50 @@ fn uninstall_cli() -> Result<String, String> {
     })
 }
 
+/// Finder/Dock start apps with launchd's PATH, so hooks (`#!/usr/bin/env php`, node, …) do not find the user's
+/// tools. Take PATH from the user's login shell instead, like a terminal would have it.
+#[cfg(target_os = "macos")]
+fn shell_path() -> Option<String> {
+    use std::io::Read;
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    const MARK: &str = "__COMMITKIWI_PATH__";
+    let shell = std::env::var("SHELL").ok().filter(|s| s.starts_with('/')).unwrap_or_else(|| "/bin/zsh".into());
+    // -i too: zsh users mostly set PATH in .zshrc; markers skip whatever the rc files print
+    let mut child = Command::new(shell)
+        .args(["-ilc", &format!("printf '{MARK}%s{MARK}' \"$PATH\"")])
+        .process_group(0) // on timeout, kill what the rc files started along with the shell
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut out = child.stdout.take()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    // reads up to the closing marker, not EOF: a daemon started from the rc files can keep stdout open
+    std::thread::spawn(move || {
+        // bytes, decoded once: a UTF-8 character can be split across reads
+        let (mut v, mut buf) = (Vec::new(), [0u8; 4096]);
+        while v.windows(MARK.len()).filter(|w| *w == MARK.as_bytes()).count() < 2 {
+            match out.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => v.extend_from_slice(&buf[..n]),
+            }
+        }
+        let _ = tx.send(String::from_utf8_lossy(&v).into_owned());
+    });
+    let s = rx.recv_timeout(std::time::Duration::from_secs(5));
+    if s.is_err() {
+        // SAFETY: plain syscall; the group is the shell's own (process_group(0) above)
+        unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) };
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    let s = s.ok()?;
+    let path = s.split(MARK).nth(1)?;
+    (!path.is_empty() && !path.chars().any(char::is_control)).then(|| path.to_string())
+}
+
 fn main() {
     // SAFETY: first statement of main, before any thread; without it every quit with the model loaded aborts in ggml
     #[cfg(target_os = "macos")]
@@ -723,6 +767,14 @@ fn main() {
     // git and ssh run this executable as their askpass program (see runner::askpass)
     if std::env::var_os(commitkiwi_runner::askpass::SOCK_ENV).is_some() {
         std::process::exit(commitkiwi_runner::askpass::helper_main());
+    }
+    // only launchd's default PATH (started from Finder/Dock): a terminal start already has the shell's
+    #[cfg(target_os = "macos")]
+    if std::env::var("PATH").is_ok_and(|p| p == "/usr/bin:/bin:/usr/sbin:/sbin")
+        && let Some(path) = shell_path()
+    {
+        // SAFETY: before the launcher and Tauri start threads; shell_path's reader thread never touches the environment (keep it that way)
+        unsafe { std::env::set_var("PATH", path) };
     }
     let inbox = Arc::new(CliInbox::default());
     if let Some(code) = launcher(&inbox) {
