@@ -378,6 +378,7 @@ mark.wd { color: inherit; border-radius: 0; padding: 0; } /* square: a mark is s
 .filespane { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 0 6px; }
 .filespane .fbody { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; }
 .filespane .tree { flex: none; overflow: visible; padding: 0; }
+.vrows { flex: none; display: flex; flex-direction: column; } /* VRows: windowed rows, laid out like the list they replace */
 .fsec { flex: none; display: flex; align-items: center; gap: 6px; padding: 6px 8px 6px 4px; text-align: left; color: var(--text-2); font-weight: 600; font-size: 11.5px; letter-spacing: .04em; border-radius: 7px; }
 .fsh { flex: none; display: flex; align-items: center; border-radius: 7px; } .fsh:hover { background: var(--hover); } .fsh .fsec { flex: 1; }
 .fr { flex: none; display: flex; padding: 3px 8px 3px 22px; border-radius: 6px; text-align: left; color: var(--text-2); min-width: 0; }
@@ -433,6 +434,7 @@ span.fh { cursor: default; } span.fh:hover { background: none; }
 .wsec { display: flex; align-items: center; gap: 6px; margin: 4px 0 8px; }
 .wsec .fh { flex: 1; font-weight: 600; color: var(--text-2); }
 .wsec + .wsec, .file + .wsec { margin-top: 16px; }
+.vrows + .wsec { margin-top: 4px; } /* + the last card's 12px bottom margin (no collapsing in a flex box) = 16px */
 .st-S { background: var(--accent); color: var(--on-accent); }
 .side li .go.stash { padding-left: 14px; }
 

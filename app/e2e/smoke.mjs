@@ -781,8 +781,8 @@ await page.locator(".kv .diffing").waitFor({ state: "detached" });
 await page.getByRole("tab", { name: "Files", exact: true }).click();
 await page.getByRole("tab", { name: "Changes", exact: true }).click();
 await page.locator(".fsec", { hasText: "CHANGES (6)" }).waitFor();
-await page.locator(".fr", { hasText: "composer.json" }).click();
-await page.locator(".fr.sel", { hasText: "composer.json" }).waitFor();
+await page.locator('.fr[aria-label="composer.json"]').click();
+await page.locator('.fr.sel[aria-label="composer.json"]').waitFor();
 await page.waitForFunction(() => document.querySelectorAll(".content .file").length === 1);
 assert.match(await page.locator(".content .file").innerText(), /composer\.json/);
 // ...and with the working copy selected: its files by status
@@ -792,14 +792,14 @@ await page.getByRole("tab", { name: "Files", exact: true }).click();
 const secs = await page.locator(".fsec").allInnerTexts();
 assert.ok(secs.length && secs.every((t) => /^(UNMERGED|MODIFIED|UNTRACKED|STAGED) \(\d+\)$/.test(t)), secs.join());
 await page.locator(".fr").first().click();
-await page.locator(".details.work .dt.on", { hasText: await page.locator(".fr").first().textContent() }).waitFor(); // its file tab opens
+await page.locator(".details.work .dt.on", { hasText: (await page.locator(".fr").first().getAttribute("aria-label")).split("/").pop() }).waitFor(); // its file tab opens
 // Tree: count, filter (⌥⌘F) lists matching paths, Escape closes it
 await page.getByRole("tab", { name: "Tree", exact: true }).click();
 await page.locator(".fsec", { hasText: "TREE (5)" }).waitFor();
 await page.keyboard.press("Meta+Alt+f");
 await page.getByRole("textbox", { name: "Filter files" }).waitFor();
 await page.keyboard.type("home");
-assert.deepEqual(await page.locator(".filespane .fr").allTextContents(), ["src/Controller/Home.php"]);
+assert.deepEqual(await page.locator(".filespane .fr").evaluateAll((l) => l.map((b) => b.getAttribute("aria-label"))), ["src/Controller/Home.php"]);
 await page.locator(".filespane .fr").click();
 await page.locator(".fv-head .path", { hasText: "src/Controller/Home.php" }).waitFor();
 await page.getByRole("textbox", { name: "Filter files" }).focus();

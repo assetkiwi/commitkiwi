@@ -33,6 +33,7 @@ export type Req =
   | { Locate: { repo: string; oid: string; hidden: string[]; order?: Order } }
   | { Show: { repo: string; oid: string; from: string | null } }
   | { Diff: { repo: string; oid: string; path: string; old_path: string | null; context: number; ignore_ws: boolean; from: string | null } }
+  | { DiffBatch: { repo: string; oid: string; files: DiffTarget[]; context: number; ignore_ws: boolean; from: string | null } }
   | { LineLog: { repo: string; oid: string; path: string; start: number; end: number; limit: number } }
   | { Image: { repo: string; rev: string; path: string } }
   | { Tree: { repo: string; oid: string; path: string } }
@@ -43,6 +44,7 @@ export type Req =
   | { Blame: { repo: string; oid: string; path: string } }
   | { Status: { repo: string } }
   | { WorkDiff: { repo: string; path: string; old_path: string | null; staged: boolean; untracked: boolean; conflicted: boolean; context: number; ignore_ws: boolean } }
+  | { WorkDiffBatch: { repo: string; files: DiffTarget[]; staged: boolean; context: number; ignore_ws: boolean } }
   | { Stage: { repo: string; paths: string[] } }
   | { Unstage: { repo: string; paths: string[] } }
   | { Discard: { repo: string; paths: string[] } }
@@ -147,6 +149,8 @@ export interface Detail {
   subject: string; body: string; files: FileChange[];
 }
 export interface Patch { text: string; truncated: boolean }
+/** One file of a DiffBatch / WorkDiffBatch (`old_path`: a rename's source). */
+export interface DiffTarget { path: string; old_path: string | null }
 export interface TreeEntry { name: string; kind: "tree" | "blob" | "commit"; size: number | null }
 export interface Blob { text: string | null; size: number; binary: boolean; truncated: boolean }
 export interface BlameLine { oid: string; author: string; time: number; text: string }

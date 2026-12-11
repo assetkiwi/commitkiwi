@@ -5,6 +5,7 @@ import type { SearchQuery } from "./search";
 import type { SearchModelInput } from "./nlSearch";
 import type { Moved, UndoMode } from "./journal";
 import type { Cleanup } from "./cleanup";
+import { batcher, diffQueue } from "./lazy";
 import type { BlameLine, Blob, Commit, ConflictFile, Detail, ForgeInfo, GraphData, ImageData, Order, Overview, Patch, Refs, RepoChange, RepoInfo, Req, Scan, SearchResult, Status, TreeEntry, DownloadEvent, ModelInfo, RebasePlan } from "./types";
 
 // Outside Tauri (plain browser: UI dev, screenshots, tests) a mock backend answers instead.
@@ -28,6 +29,27 @@ async function rpc(location: string, req: Req): Promise<any> {
  *  (ssh round trip for a remote), handling where the repo is (the agent's own time), and in total. */
 export interface Timing { kind: string; location: string; repo: string; wait_ms: number; call_ms: number; there_ms: number | null; total_ms: number; ok: boolean }
 const mockTrace = { on: false, last: [] as Timing[] };
+
+// Lazy diff bodies ask for one file each; files of one commit (or of the working copy) with the same options travel
+// together: one git process per batch instead of one per file, and one round trip for a remote repo.
+type Target = { path: string; old_path: string | null };
+const BATCH = 50, BATCHES = 2;
+const commitDiffs = batcher<Target, Patch>(
+  async (key, files) => {
+    const [loc, repo, oid, context, ignore_ws, from] = JSON.parse(key);
+    return (await rpc(loc, { DiffBatch: { repo, oid, files, context, ignore_ws, from } })).Diffs;
+  },
+  (key, f) => { const [loc, repo, oid, context, ignore_ws, from] = JSON.parse(key); return diffQueue(() => api.diff(loc, repo, oid, f.path, f.old_path, context, ignore_ws, from)); },
+  BATCH, BATCHES,
+);
+const workDiffs = batcher<Target, Patch>(
+  async (key, files) => {
+    const [loc, repo, staged, context, ignore_ws] = JSON.parse(key);
+    return (await rpc(loc, { WorkDiffBatch: { repo, files, staged, context, ignore_ws } })).Diffs;
+  },
+  (key, f) => { const [loc, repo, staged, context, ignore_ws] = JSON.parse(key); return diffQueue(() => api.workDiff(loc, repo, f.path, f.old_path, staged, false, false, context, ignore_ws)); },
+  BATCH, BATCHES,
+);
 
 /** One file of an import from Sublime Merge (see config.rs `ImportItem`). */
 export interface ImportItem { from: string; to: string; status: "new" | "replace" | "skipped" | "imported" | "kept"; note: string }
@@ -77,6 +99,10 @@ export const api = {
   show: async (loc: string, repo: string, oid: string, from: string | null = null): Promise<Detail> => (await rpc(loc, { Show: { repo, oid, from } })).Show,
   diff: async (loc: string, repo: string, oid: string, path: string, old_path: string | null, context = 3, ignore_ws = false, from: string | null = null): Promise<Patch> =>
     (await rpc(loc, { Diff: { repo, oid, path, old_path, context, ignore_ws, from } })).Diff,
+  /** `diff` for a lazy body: batched with the commit's other files, dropped (rejects with SKIPPED) once `wanted()`
+   *  turns false while it waits */
+  diffLazy: (loc: string, repo: string, oid: string, path: string, old_path: string | null, context: number, ignore_ws: boolean, from: string | null, wanted: () => boolean): Promise<Patch> =>
+    commitDiffs(JSON.stringify([loc, repo, oid, context, ignore_ws, from]), { path, old_path }, wanted),
   lineLog: async (loc: string, repo: string, oid: string, path: string, start: number, end: number, limit = 50): Promise<Commit[]> =>
     (await rpc(loc, { LineLog: { repo, oid, path, start, end, limit } })).Log,
   /** `rev`: a commit id, "HEAD", "index" or "worktree" */
@@ -108,6 +134,12 @@ export const api = {
   status: async (loc: string, repo: string): Promise<Status> => (await rpc(loc, { Status: { repo } })).Status,
   workDiff: async (loc: string, repo: string, path: string, old_path: string | null, staged: boolean, untracked: boolean, conflicted = false, context = 3, ignore_ws = false): Promise<Patch> =>
     (await rpc(loc, { WorkDiff: { repo, path, old_path, staged, untracked, conflicted, context, ignore_ws } })).Diff,
+  /** `workDiff` for a lazy body, as `diffLazy`: tracked files batch with the other staged (or unstaged) ones;
+   *  untracked and conflicted files are diffed one by one */
+  workDiffLazy: (loc: string, repo: string, path: string, old_path: string | null, staged: boolean, untracked: boolean, conflicted: boolean, context: number, ignore_ws: boolean, wanted: () => boolean): Promise<Patch> =>
+    untracked || conflicted
+      ? diffQueue(() => api.workDiff(loc, repo, path, old_path, staged, untracked, conflicted, context, ignore_ws), wanted)
+      : workDiffs(JSON.stringify([loc, repo, staged, context, ignore_ws]), { path, old_path }, wanted),
   /** commits on `tip` that are not on `base` (what a hard reset to `base` drops) */
   countRange: async (loc: string, repo: string, base: string, tip: string): Promise<number> =>
     (await rpc(loc, { CountRange: { repo, base, tip } })).Count,

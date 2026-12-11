@@ -292,7 +292,7 @@ await pick("Unstage File");
 assert.deepEqual(await sent("Unstage", nUnstage + 1), { repo: "/work/demo-repo", paths: ["README.md"] });
 // the Files column: the same menus
 await page.getByRole("tab", { name: "Files", exact: true }).click();
-const fileRow = page.locator(".fr", { hasText: "web/new_feature.php" }).first();
+const fileRow = page.locator('.fr[aria-label="web/new_feature.php"]').first();
 assert.deepEqual((await open(fileRow)).slice(0, 4), ["Stage File", "Ignore web/new_feature.php", "Delete File…", "-"]);
 await pick("Ignore web/new_feature.php");
 assert.equal((await sent("Ignore", 1)).path, "web/new_feature.php");

@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::io::{self, Read};
 
-pub const PROTO_VERSION: u32 = 23;
+pub const PROTO_VERSION: u32 = 24;
 /// Written by the agent before its first frame. The client discards everything before it, so
 /// output from a remote shell profile (motd, echo in .bashrc) cannot corrupt the stream.
 pub const MAGIC: &[u8] = b"\0commitkiwi-agent/1\n";
@@ -49,6 +49,17 @@ pub enum Req {
         #[serde(default)]
         from: Option<String>,
     },
+    /// `Diff` for several files of one commit in one git call (one process instead of one per file): `Resp::Diffs`,
+    /// one patch per file in the same order. At most 200 files.
+    DiffBatch {
+        repo: String,
+        oid: String,
+        files: Vec<DiffTarget>,
+        context: u32,
+        ignore_ws: bool,
+        #[serde(default)]
+        from: Option<String>,
+    },
     /// History of a line range (`git log -L`), e.g. of one hunk. Lines are 1-based and inclusive.
     LineLog { repo: String, oid: String, path: String, start: u32, end: u32, limit: u32 },
     /// An image file's bytes (base64) for display; refuses files over 8 MB. `rev` as in `ReadFile`.
@@ -77,6 +88,17 @@ pub enum Req {
         untracked: bool,
         #[serde(default)]
         conflicted: bool,
+        #[serde(default = "default_context")]
+        context: u32,
+        #[serde(default)]
+        ignore_ws: bool,
+    },
+    /// `WorkDiff` for several tracked, unconflicted files, all staged or all unstaged, in one git call: `Resp::Diffs`
+    /// in the same order. Untracked and conflicted files are diffed one by one. At most 200 files.
+    WorkDiffBatch {
+        repo: String,
+        files: Vec<DiffTarget>,
+        staged: bool,
         #[serde(default = "default_context")]
         context: u32,
         #[serde(default)]
@@ -499,6 +521,8 @@ pub enum Resp {
     Locate(Option<u32>),
     Show(Detail),
     Diff(Patch),
+    /// `DiffBatch` / `WorkDiffBatch`: one patch per requested file, in order.
+    Diffs(Vec<Patch>),
     Tree(Vec<TreeEntry>),
     Files(Vec<String>),
     Blob(Blob),
@@ -760,6 +784,14 @@ pub struct Detail {
     pub subject: String,
     pub body: String,
     pub files: Vec<FileChange>,
+}
+
+/// One file of a `DiffBatch` / `WorkDiffBatch` (`old_path`: a rename's source).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct DiffTarget {
+    pub path: String,
+    #[serde(default)]
+    pub old_path: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

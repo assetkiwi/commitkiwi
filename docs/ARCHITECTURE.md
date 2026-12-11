@@ -148,7 +148,20 @@ Large changes stay fast because only what is near the view is built:
 - Every file block renders its header; the body (request, diff, highlighting) only while it is within about 1.5
   screens of the visible area, a placeholder of the last measured height otherwise (`app/src/lib/lazy.ts`,
   `lazyBody.ts`). State that must survive unmounting (picked lines, "show entire file", file contents) lives in the
-  parent. Diff requests go through a small queue (3 at a time) and are dropped when the body left the view first.
+  parent. Diff requests that can share a git call (files of one commit, or tracked working-copy files with the same
+  staged side, with equal options) leave together as one `DiffBatch` / `WorkDiffBatch` (up to 50 files, 2 batches
+  at a time; `batcher` in `lazy.ts`): one git process and, for a remote repository, one round trip, instead of one per
+  file. Core splits the output at its `diff --git` lines, and each file gets exactly what its one-file request would
+  return (diffs run with `core.quotePath=false` and fixed `a/` `b/` prefixes, so the headers spell paths as given
+  whatever the user's diff settings). A file that cannot be matched for sure (a path that would make its header
+  ambiguous, no section, output cut at 8 MiB) gets its one-file diff instead. Untracked and conflicted files,
+  and anything else, go through a small queue (3 at a time). A request is dropped when its body left the view before
+  its turn.
+- Long lists are windowed (`VRows.svelte`): the Files column (Changes lists, the Tree as one flat list of its open
+  folders' rows, filter results), and the closed (header-only) file cards of the Working Directory summary and of a
+  commit's page, render only the rows near the view, with padding for the rest. Open cards are mounted one by one and
+  never windowed, so a card's state survives scrolling. A summary section's chevron opens at most 500 files at once,
+  a commit's Expand all at most 300. Lists of 100 rows or fewer render whole.
 - Whole-file syntax highlighting uses Lezer parsers (files up to about 1 MB), with highlight.js per line otherwise.
 - The commit list is virtualised. Every open repository tab stays mounted (hidden tabs are `inert`), so switching
   tabs issues no requests. Tab views are kept in a fixed order (by id), not the tab bar's: dragging a tab (pointer

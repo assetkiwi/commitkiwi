@@ -11,8 +11,11 @@
   import DiffView from "./DiffView.svelte";
   import DiffToolbar from "./DiffToolbar.svelte";
   import DetailTabs from "./DetailTabs.svelte";
+  import VRows from "./VRows.svelte";
+  import { runs } from "../lib/vrows";
 
-  const AUTO_FILES = 10, AUTO_LINES = 2000, FILE_PAGE = 300;
+  // CAP: file tabs, and files Expand all opens at once (open cards stay mounted; closed ones are windowed)
+  const AUTO_FILES = 10, AUTO_LINES = 2000, CAP = 300;
   let { tab, commit: live, from: liveFrom = null, focus = $bindable(null), stash = null, onjump, editing = false, onsavemessage, oncancelmessage }: {
     tab: Tab; commit: Commit;
     /** oldest commit of a multi-selection: show the combined change since its parent */
@@ -48,7 +51,6 @@
   let waiting = $state(false);
   let detail = $state<Detail | null>(null);
   let error = $state("");
-  let showFiles = $state(FILE_PAGE);
   let copied = $state("");
   const open = new SvelteSet<string>();
   const closed = new SvelteSet<string>();
@@ -56,7 +58,7 @@
   const totals = $derived(detail ? detail.files.reduce((t, f) => [t[0] + (f.adds ?? 0), t[1] + (f.dels ?? 0)], [0, 0]) : [0, 0]);
   // a file picked again (Files column) gets its tab back
   $effect(() => { if (focus) closed.delete(focus); });
-  const fileTabs = $derived((detail?.files ?? []).filter((f) => !closed.has(f.path)).slice(0, FILE_PAGE)
+  const fileTabs = $derived((detail?.files ?? []).filter((f) => !closed.has(f.path)).slice(0, CAP)
     .map((f) => ({ key: f.path, label: base(f.path), title: f.path, badge: f.status })));
   const focused = $derived(focus === null ? null : detail?.files.find((f) => f.path === focus) ?? null);
 
@@ -76,7 +78,6 @@
     loadDetail(tab, oid, base).then((d) => {
       if (!current) return;
       shown = { commit: next, from: nextFrom };
-      showFiles = FILE_PAGE;
       closed.clear();
       detail = d;
       autoOpen(d);
@@ -91,7 +92,7 @@
   const anyOpen = $derived(open.size > 0);
   function toggleAll() {
     if (anyOpen) open.clear();
-    else detail?.files.slice(0, showFiles).forEach((f) => open.add(f.path));
+    else detail?.files.slice(0, CAP).forEach((f) => open.add(f.path));
   }
   function closeTab(key: string) { closed.add(key); if (focus === key) focus = null; }
   const dir = (p: string) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/") + 1) : "");
@@ -170,11 +171,12 @@
         <DiffToolbar />
       </div>
       {#key commit.oid}
-        {#each detail.files.slice(0, showFiles) as f (f.path)}{@render block(f, false)}{/each}
+        <!-- closed cards are equal-height bands: windowed; each open card is mounted on its own (keyed by its file) -->
+        {#each runs(detail.files, (f) => open.has(f.path)) as r (`${r.open ? "o" : "c"}:${r.items[0].path}`)}
+          {#if r.open}{@render block(r.items[0], false)}
+          {:else}<VRows items={r.items} key={(f) => f.path}>{#snippet row(f)}{@render block(f, false)}{/snippet}</VRows>{/if}
+        {/each}
       {/key}
-      {#if detail.files.length > showFiles}
-        <button class="more" onclick={() => (showFiles += FILE_PAGE)}>Show {Math.min(FILE_PAGE, detail.files.length - showFiles)} more of {detail.files.length - showFiles} files</button>
-      {/if}
     {/if}
   </div>
 </div>

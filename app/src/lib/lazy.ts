@@ -50,3 +50,36 @@ export const diffQueue = limiter(3);
 export function anchorShift(top: number, oldH: number, newH: number, fresh = false): number {
   return top < 0 && (top + oldH <= 0 || fresh) ? newH - oldH : 0;
 }
+
+/** Requests that can travel together (diffs of one commit, or of the working copy, with the same options) leave as
+ *  one `send(key, items)` call of at most `max` items, which resolves one result per item in order. Requests queued
+ *  while a batch is forming or all `slots` are busy join the next batch of their key; at most `slots` batches run at
+ *  once. A queued request whose `wanted()` turns false is dropped (rejects with SKIPPED) when its batch forms. A
+ *  failed batch is retried item by item with `one`, so one bad item fails alone. */
+export function batcher<T, R>(send: (key: string, items: T[]) => Promise<R[]>, one: (key: string, item: T) => Promise<R>, max: number, slots: number) {
+  type Entry = { key: string; item: T; wanted: () => boolean; resolve: (r: R) => void; reject: (e: unknown) => void };
+  let queue: Entry[] = [];
+  let active = 0, scheduled = false;
+  const pump = () => {
+    scheduled = false;
+    while (active < slots) {
+      queue = queue.filter((e) => e.wanted() || (e.reject(SKIPPED), false));
+      if (!queue.length) return;
+      const key = queue[0].key;
+      const batch = queue.filter((e) => e.key === key).slice(0, max);
+      queue = queue.filter((e) => !batch.includes(e));
+      active++;
+      send(key, batch.map((e) => e.item))
+        .then((rs) => batch.forEach((e, i) => e.resolve(rs[i])))
+        .catch(() => batch.forEach((e) => one(key, e.item).then(e.resolve, e.reject)))
+        .finally(() => { active--; pump(); });
+    }
+  };
+  return function run(key: string, item: T, wanted: () => boolean = () => true): Promise<R> {
+    return new Promise<R>((resolve, reject) => {
+      queue.push({ key, item, wanted, resolve, reject });
+      // a burst of requests (one render's worth of cards) forms one batch: send on the next turn, not per call
+      if (!scheduled) { scheduled = true; setTimeout(pump, 0); }
+    });
+  };
+}

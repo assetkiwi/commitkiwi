@@ -13,10 +13,12 @@
   import DetailTabs from "./DetailTabs.svelte";
   import DiffToolbar from "./DiffToolbar.svelte";
   import WorkDiff from "./WorkDiff.svelte";
+  import VRows from "./VRows.svelte";
+  import { runs } from "../lib/vrows";
 
-  const LIST = "untracked"; // the focus value of the Untracked Files list tab
   const AUTO_FILES = 20; // more changed files than this start collapsed (each open file loads its diff)
-  const PAGE = 500; // file cards (and tabs) rendered per section, more on demand: 20,000 of them freeze the view
+  // tabs per section, and files a section's chevron opens at once: open cards stay mounted (closed ones are windowed)
+  const CAP = 500;
   let { tab, status, rev = 0, onchanged, focus = $bindable(null) }: {
     tab: Tab; status: Status | null; onchanged: () => Promise<void>;
     /** bumped when file contents may have changed under an unchanged status: open diffs reload */
@@ -30,11 +32,9 @@
   let diffVersion = $state(0);
   const flipped = new SvelteSet<string>(); // keys whose expanded state differs from the default
   const closed = new SvelteSet<string>(); // closed file tabs
-  const limit = $state({ m: PAGE, u: PAGE, s: PAGE }); // cards shown per section: modified, untracked, staged
-  // like Sublime Merge: a few untracked files sit open below the Working Directory (each closed until its chevron is
-  // clicked); more than AUTO_FILES never show in one view, "Show Files" opens a list tab instead (rows, no diffs)
-  let hideUntracked = $state(false);
-  let listOpen = $state(false);
+  // like Sublime Merge: the Untracked Files section is open while it holds AUTO_FILES or fewer (each file closed until
+  // its chevron is clicked), collapsed when it holds more; its chevron overrides that
+  let untrackedOpen = $state<boolean | null>(null);
 
   const files = $derived(status?.files ?? []);
   const conflicts = $derived(files.filter((f) => f.kind === "conflicted"));
@@ -57,36 +57,39 @@
 
   const untrackedPaths = $derived(new Set(untracked.map((f) => f.path)));
   const fewUntracked = $derived(untracked.length <= AUTO_FILES);
+  const showUntracked = $derived(untrackedOpen ?? fewUntracked);
   const isOpen = (key: string, isStaged: boolean) => {
     const auto = !isStaged && !untrackedPaths.has(key.slice(2)) && top.length <= AUTO_FILES;
     return auto !== flipped.has(key);
   };
   const toggle = (key: string) => (flipped.has(key) ? flipped.delete(key) : flipped.add(key));
-  /** a section's chevron: collapse all its files if any is open, else expand all */
+  /** a section's chevron: collapse all its files if any is open, else expand the first CAP */
   function toggleSection(list: WorkFile[], isStaged: boolean) {
     const want = !list.some((f) => isOpen(keyOf(f, isStaged), isStaged));
-    for (const f of list) if (isOpen(keyOf(f, isStaged), isStaged) !== want) toggle(keyOf(f, isStaged));
+    let opened = 0;
+    for (const f of list) {
+      if (want && opened >= CAP) break;
+      if (isOpen(keyOf(f, isStaged), isStaged) !== want) { toggle(keyOf(f, isStaged)); if (want) opened++; }
+    }
   }
   const anyOpen = (list: WorkFile[], isStaged: boolean) => list.some((f) => isOpen(keyOf(f, isStaged), isStaged));
 
   const focused = $derived.by(() => {
-    if (!focus || focus === LIST) return null;
+    if (!focus) return null;
     const isStaged = focus.startsWith("s:");
     const f = (isStaged ? staged : [...top, ...untracked]).find((x) => keyOf(x, isStaged) === focus);
     return f ? { f, isStaged } : null;
   });
   const fileTabs = $derived.by(() => {
     const list = [
-      ...conflicts.map((f) => ({ f, s: false })), ...modified.slice(0, limit.m).map((f) => ({ f, s: false })),
-      ...(fewUntracked ? untracked : []).map((f) => ({ f, s: false })), ...staged.slice(0, limit.s).map((f) => ({ f, s: true })),
+      ...conflicts.map((f) => ({ f, s: false })), ...modified.slice(0, CAP).map((f) => ({ f, s: false })),
+      ...(showUntracked || fewUntracked ? untracked.slice(0, CAP) : []).map((f) => ({ f, s: false })), ...staged.slice(0, CAP).map((f) => ({ f, s: true })),
     ];
-    // the open file keeps its tab even beyond the rendered page (picked in the Files column or the untracked list)
+    // the open file keeps its tab even beyond the cap or in a collapsed section (picked in the Files column)
     if (focused && !list.some(({ f, s }) => keyOf(f, s) === focus)) list.push({ f: focused.f, s: focused.isStaged });
-    const out = list.filter(({ f, s }) => !closed.has(keyOf(f, s))).map(({ f, s }) => ({ key: keyOf(f, s), label: base(f.path), title: f.path, badge: letter(f, s) }));
-    return listOpen && untracked.length ? [{ key: LIST, label: `Untracked Files (${untracked.length.toLocaleString()})`, title: "Untracked Files", badge: "?" }, ...out] : out;
+    return list.filter(({ f, s }) => !closed.has(keyOf(f, s))).map(({ f, s }) => ({ key: keyOf(f, s), label: base(f.path), title: f.path, badge: letter(f, s) }));
   });
-  function closeTab(key: string) { if (key === LIST) listOpen = false; else closed.add(key); if (focus === key) focus = null; }
-  const showList = () => { listOpen = true; focus = LIST; };
+  function closeTab(key: string) { closed.add(key); if (focus === key) focus = null; }
 
   async function act(cmd: string, req: Req) {
     error = "";
@@ -119,26 +122,13 @@
   const base = (p: string) => p.slice(dir(p).length);
 </script>
 
-{#snippet more(n: number, k: "m" | "u" | "s")}
-  {#if n > limit[k]}<p class="hint"><button class="btn sm" onclick={() => (limit[k] += PAGE)}>Show {Math.min(PAGE, n - limit[k]).toLocaleString()} more files</button> {(n - limit[k]).toLocaleString()} not shown</p>{/if}
-{/snippet}
-
-{#snippet row(f: WorkFile)}
-  {@const key = keyOf(f, false)}
-  <div class="card file">
-    <h3 class="band" oncontextmenu={(e) => fileMenu(e, f, false)}>
-      <button class="fh" onclick={() => (focus = key)}><span class="st st-?" title="untracked">?</span><span class="path"><span class="dir">{dir(f.path)}</span>{base(f.path)}</span></button>
-      <span class="acts">
-        {#if confirming === key}
-          <button class="btn sm danger" onclick={() => discard([f.path])}>Delete file</button>
-          <button class="btn sm" onclick={() => (confirming = null)}>Cancel</button>
-        {:else}
-          <button class="btn sm" aria-label="Delete {f.path}" onclick={() => (app.prefs.confirm_destructive ? (confirming = key) : discard([f.path]))}>Delete</button>
-          <button class="btn sm" aria-label="Stage {f.path}" onclick={() => stage([f.path])}>Stage</button>
-        {/if}
-      </span>
-    </h3>
-  </div>
+{#snippet cards(list: WorkFile[], isStaged: boolean)}
+  <!-- closed cards are equal-height bands: windowed. Each open card is mounted on its own, keyed by its file, so its
+       loaded diff and picked lines survive other cards opening and closing -->
+  {#each runs(list, (f) => isOpen(keyOf(f, isStaged), isStaged)) as r (`${r.open ? "o" : "c"}:${keyOf(r.items[0], isStaged)}`)}
+    {#if r.open}{@render block(r.items[0], isStaged, false)}
+    {:else}<VRows items={r.items} key={(f) => f.path}>{#snippet row(f)}{@render block(f, isStaged, false)}{/snippet}</VRows>{/if}
+  {/each}
 {/snippet}
 
 {#snippet block(f: WorkFile, isStaged: boolean, single: boolean)}
@@ -177,16 +167,11 @@
 {/snippet}
 
 <div class="details work">
-  <DetailTabs tabs={fileTabs} active={focused || (focus === LIST && listOpen) ? focus : null} onpick={(k) => (focus = k)} onclose={closeTab} />
+  <DetailTabs tabs={fileTabs} active={focused ? focus : null} onpick={(k) => (focus = k)} onclose={closeTab} />
   <div class="dscroll">
     {#if error}<p class="err" role="alert">{error}</p>{/if}
     {#if status?.truncated}<p class="hint">Only the first {files.length.toLocaleString()} files are listed.</p>{/if}
     {#if !status}<p class="hint">Loading…</p>
-    {:else if focus === LIST && listOpen}
-      <div class="wsec"><span class="fh">Untracked Files <span class="cnt">{untracked.length.toLocaleString()}</span></span>
-        <button class="btn sm" onclick={() => stage(paths(untracked))}>Stage All</button></div>
-      {#each untracked.slice(0, limit.u) as f (f.path)}{@render row(f)}{/each}
-      {@render more(untracked.length, "u")}
     {:else if focused}
       <DiffToolbar />
       {#key focus}{@render block(focused.f, focused.isStaged, true)}{/key}
@@ -209,19 +194,13 @@
           {/if}
           <button class="btn sm" onclick={() => stage(paths(top))}>Stage All</button>
         </div>
-        {#each conflicts as f (f.path)}{@render block(f, false, false)}{/each}
-        {#each modified.slice(0, limit.m) as f (f.path)}{@render block(f, false, false)}{/each}
-        {@render more(modified.length, "m")}
+        {@render cards(top, false)}
       {/if}
       {#if untracked.length}
         <div class="wsec">
-          {#if fewUntracked}
-            <button class="fh" aria-expanded={!hideUntracked} onclick={() => (hideUntracked = !hideUntracked)}>
-              <svg class="i chev" class:open={!hideUntracked}><use href="#i-chevron" /></svg>Untracked Files <span class="cnt">{untracked.length}</span>
-            </button>
-          {:else}
-            <span class="fh">Untracked Files <span class="cnt">{untracked.length.toLocaleString()}</span></span>
-          {/if}
+          <button class="fh" aria-expanded={showUntracked} onclick={() => (untrackedOpen = !showUntracked)}>
+            <svg class="i chev" class:open={showUntracked}><use href="#i-chevron" /></svg>Untracked Files <span class="cnt">{untracked.length.toLocaleString()}</span>
+          </button>
           {#if confirming === "*untracked"}
             <button class="btn sm danger" onclick={() => discard(paths(untracked))}>Really delete all {untracked.length.toLocaleString()} files</button>
             <button class="btn sm" onclick={() => (confirming = null)}>Cancel</button>
@@ -229,10 +208,9 @@
             <button class="btn sm" onclick={() => (app.prefs.confirm_destructive ? (confirming = "*untracked") : discard(paths(untracked)))}>Delete All</button>
           {/if}
           <button class="btn sm" onclick={() => stage(paths(untracked))}>Stage All</button>
-          {#if !fewUntracked}<button class="btn sm" onclick={showList}>Show Files</button>{/if}
         </div>
-        {#if fewUntracked && !hideUntracked}
-          {#each untracked as f (f.path)}{@render block(f, false, false)}{/each}
+        {#if showUntracked}
+          {@render cards(untracked, false)}
         {/if}
       {/if}
       {#if staged.length}
@@ -242,8 +220,7 @@
           </button>
           <button class="btn sm" onclick={() => unstage(paths(staged))}>Unstage All</button>
         </div>
-        {#each staged.slice(0, limit.s) as f (f.path)}{@render block(f, true, false)}{/each}
-        {@render more(staged.length, "s")}
+        {@render cards(staged, true)}
       {/if}
     {/if}
   </div>
