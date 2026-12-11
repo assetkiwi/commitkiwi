@@ -1,6 +1,8 @@
 <script lang="ts" module>
   // Full path lists per commit tree (the TREE count and the tree filter); a few, they can be large.
   const lists = new Map<string, Promise<string[]>>();
+  // LRM on both ends: a path keeps its own order inside an rtl box (leading "." or trailing "/" stay put)
+  const ltr = (s: string) => `\u200e${s}\u200e`;
 </script>
 
 <script lang="ts">
@@ -82,6 +84,12 @@
   const treeSel = $derived(current?.startsWith("t:") ? current.slice(2) : null);
   // right-click: the same menus as the details pane's file bands
   const menu = (e: MouseEvent, [defs, vars]: [import("../lib/menu").MenuDef[], Record<string, unknown>]) => showContextMenu(e, defs, vars);
+  // the row showing its whole path: a sideways scroll opens it, leaving the row cuts it again
+  let wide = $state<string | null>(null);
+  const slide = (key: string) => ({
+    onwheel: (e: WheelEvent) => { if (app.prefs.path_scroll && Math.abs(e.deltaX) > Math.abs(e.deltaY)) wide = key; },
+    onmouseleave: () => { if (wide === key) wide = null; },
+  });
   const treeMenu = (e: MouseEvent, p: string) => showContextMenu(e, FILE, { path: p, commit: treeOid, exists: true, tracked: true });
 </script>
 
@@ -95,12 +103,13 @@
   </div>
 {/snippet}
 
-{#snippet path(p: string)}
+{#snippet path(p: string, key: string)}
   {@const cut = app.prefs.path_truncation}
-  {#if cut === "end"}<span class="t" title={p}>{p}</span>
-  {:else if cut === "start"}<span class="t tail" title={p}><span dir="ltr">{p}</span></span>
+  {#if wide === key}<span class="t full" title={p} {@attach (el) => { el.scrollLeft = cut === "end" ? 0 : el.scrollWidth; }}>{p}</span>
+  {:else if cut === "end"}<span class="t" title={p}>{p}</span>
+  {:else if cut === "start"}<span class="t tail" title={p}>{ltr(p)}</span>
   <!-- middle: the head ends in "…", the tail is clipped from its left; the head gives way twice as fast (keeps the file name) -->
-  {:else}<span class="t mid" title={p}><span class="head">{p.slice(0, p.length >> 1)}</span><span class="tail"><span dir="ltr">{p.slice(p.length >> 1)}</span></span></span>{/if}
+  {:else}<span class="t mid" title={p}><span class="head">{p.slice(0, p.length >> 1)}</span><span class="tail">{ltr(p.slice(p.length >> 1))}</span></span>{/if}
 {/snippet}
 
 <div class="filespane">
@@ -122,7 +131,7 @@
           {@render sec(key, title, shown.length)}
           {#if !closed.has(key)}
             {#each shown.slice(0, CAP) as f (f.path)}
-              <button class="fr" class:sel={current === `${staged ? "s" : "u"}:${f.path}`} onclick={() => onworkfile(f.path, staged)} oncontextmenu={(e) => menu(e, workFileMenu(f, staged))} aria-label={f.path}>{@render path(f.path)}</button>
+              <button class="fr" class:sel={current === `${staged ? "s" : "u"}:${f.path}`} onclick={() => onworkfile(f.path, staged)} oncontextmenu={(e) => menu(e, workFileMenu(f, staged))} aria-label={f.path} {...slide(`${staged ? "s" : "u"}:${f.path}`)}>{@render path(f.path, `${staged ? "s" : "u"}:${f.path}`)}</button>
             {/each}
           {/if}
         {/if}
@@ -135,7 +144,7 @@
         {@render sec("changes", "CHANGES", shown.length)}
         {#if !closed.has("changes")}
           {#each shown.slice(0, CAP) as f (f.path)}
-            <button class="fr" class:sel={current === `c:${f.path}`} onclick={() => oncommitfile(f.path)} oncontextmenu={(e) => menu(e, commitFileMenu(f, commit.oid, from?.oid ?? null, false))} aria-label={f.path}>{@render path(f.path)}</button>
+            <button class="fr" class:sel={current === `c:${f.path}`} onclick={() => oncommitfile(f.path)} oncontextmenu={(e) => menu(e, commitFileMenu(f, commit.oid, from?.oid ?? null, false))} aria-label={f.path} {...slide(`c:${f.path}`)}>{@render path(f.path, `c:${f.path}`)}</button>
           {/each}
         {/if}
       {/if}
@@ -143,7 +152,7 @@
       {@render sec("tree", "TREE", found ? found.length : all ? all.length : "…")}
       {#if !closed.has("tree")}
         {#if found}
-          {#each found.slice(0, CAP) as p (p)}<button class="fr" class:sel={treeSel === p} onclick={() => onopen(p)} oncontextmenu={(e) => treeMenu(e, p)} aria-label={p}>{@render path(p)}</button>{/each}
+          {#each found.slice(0, CAP) as p (p)}<button class="fr" class:sel={treeSel === p} onclick={() => onopen(p)} oncontextmenu={(e) => treeMenu(e, p)} aria-label={p} {...slide(p)}>{@render path(p, p)}</button>{/each}
           {#if found.length > CAP}<p class="hint pad">+{found.length - CAP} more: refine the filter</p>{/if}
         {:else}
           <FileTree {tab} oid={treeOid} reveal={treeSel} selected={treeSel} {onopen} oncontext={treeMenu} />

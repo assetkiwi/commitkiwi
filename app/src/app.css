@@ -383,11 +383,12 @@ mark.wd { color: inherit; border-radius: 0; padding: 0; } /* square: a mark is s
 .fr { flex: none; display: flex; padding: 3px 8px 3px 22px; border-radius: 6px; text-align: left; color: var(--text-2); min-width: 0; }
 .fr:hover { background: var(--hover); } .fr.sel { background: var(--sel); color: var(--text); }
 .fr .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* rtl box: overflow is cut on the left; the dir="ltr" child keeps the path itself in order */
+/* rtl box: overflow is cut on the left; LRM marks around the text (not a dir="ltr" span: WebKit cannot ellipsize into it) keep the path in order */
 .fr .tail { direction: rtl; text-align: left; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .fr .mid { display: flex; min-width: 0; text-overflow: clip; }
 .fr .mid .head { flex: 0 2 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fr .mid .tail { flex: 0 1 auto; min-width: 0; text-overflow: clip; }
+.fr .full { overflow-x: auto; white-space: nowrap; scrollbar-width: none; } .fr .full::-webkit-scrollbar { display: none; }
 .seg.fmode { flex: none; width: 200px; align-self: center; margin: 6px 0 10px; } .seg.fmode button { height: 24px; }
 .rb .s.headc { font-weight: 700; }
 .rb .m .au { font-style: italic; flex: 0 1 auto; min-width: 3em; overflow: hidden; text-overflow: ellipsis; }

@@ -98,6 +98,8 @@ export interface Prefs {
   update_check: boolean;
   /** where a too-long file path in the side bar is cut: "start" (…ice/File.php), "middle" (web/mo…ice/File.php), "end" */
   path_truncation: "start" | "middle" | "end";
+  /** a sideways scroll over a cut path shows the whole path, scrollable, until the pointer leaves the row */
+  path_scroll: boolean;
   /** commit list order: "topo" keeps each branch's commits together, the dates interleave branches by time */
   commit_order: Order;
   /** the date the commit list and details show first: when it was written ("author") or last rewritten ("commit") */
@@ -114,7 +116,7 @@ export const PREF_DEFAULTS: Prefs = {
   commit_model: "", commit_suggest: true, natural_search: false, forge_hosts: {}, gh_path: "", glab_path: "", open_request_after_create: true,
   keymap_preset: "default",
   cleanup_stale_days: 90, cleanup_protected_branches: ["main", "master", "develop", "trunk", "release/*"],
-  update_check: true, path_truncation: "middle",
+  update_check: true, path_truncation: "middle", path_scroll: true,
   commit_order: "topo", commit_date: "author", time_style: "relative", time_format: "system",
 };
 /** Allowed values where a type check is not enough. */

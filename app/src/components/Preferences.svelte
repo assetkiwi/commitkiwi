@@ -177,6 +177,7 @@
             </select>
             {@render fromFile("path_truncation")}
           </label>
+          <label class="pf ck"><input type="checkbox" checked={app.prefs.path_scroll} disabled={locked("path_scroll")} onchange={(e) => setPrefs({ path_scroll: e.currentTarget.checked })} /> Scroll sideways over a cut path to see all of it {@render fromFile("path_scroll")}</label>
           <div class="pf"><span class="pl">Config files</span>
             <button class="btn sm" onclick={() => runCommand("edit_settings")}>Edit settings.json…</button>
             <button class="btn sm" onclick={() => runCommand("browse_packages")}>Open Configuration Folder…</button>

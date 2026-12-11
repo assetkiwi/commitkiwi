@@ -80,6 +80,7 @@ Every preference, with its default (the example file lists them all, commented o
 	"open_request_after_create": true,
 	"keymap_preset": "default",         // or "sublime-style"
 	"path_truncation": "middle",        // long side bar paths: "start", "middle" or "end"
+	"path_scroll": true,                // scroll sideways over a cut path to see all of it
 	"commit_order": "topo",             // commit list: "topo" (branches together), "date" or "author_date"
 	"commit_date": "author",            // date in the commit list: "author" or "commit"
 	"time_style": "relative",           // "relative" (2 h ago) or "absolute" (12:15, Thu, 22:39, 3 Nov)
