@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { SKIPPED, anchorShift, estimateHeight, estimateRows, limiter } from "./lazy.ts";
+import { SKIPPED, anchorShift, batcher, estimateHeight, estimateRows, limiter } from "./lazy.ts";
 
 test("estimates", () => {
   assert.equal(estimateRows(10, 4, 3, false), 21);
@@ -40,4 +40,34 @@ test("limiter frees the slot on failure", async () => {
   const t = run((): Promise<number> => { throw new Error("sync"); }).catch((e) => e.message);
   const b = run(() => Promise.resolve(2));
   assert.deepEqual(await Promise.all([a, t, b]), ["x", "sync", 2]);
+});
+
+test("batcher groups queued requests by key, caps batch size and batches in flight", async () => {
+  const sent: string[][] = [];
+  let active = 0, peak = 0;
+  const run = batcher<string, string>(
+    (key, items) => { sent.push([key, ...items]); active++; peak = Math.max(peak, active); return new Promise((r) => setTimeout(() => { active--; r(items.map((i) => `${i}!`)); }, 5)); },
+    (_key, item) => Promise.resolve(`${item}?`),
+    3, 1,
+  );
+  let wantC = true;
+  const ps = ["a", "b", "c", "d", "e"].map((i) => run("k1", i, i === "c" ? () => wantC : undefined).catch((e) => e));
+  const other = run("k2", "x");
+  wantC = false;
+  const late = new Promise((r) => setTimeout(r, 1)).then(() => run("k1", "f"));
+  assert.deepEqual(await Promise.all([...ps, other, late]), ["a!", "b!", SKIPPED, "d!", "e!", "x!", "f!"]);
+  assert.equal(peak, 1, "one batch at a time");
+  assert.deepEqual(sent[0], ["k1", "a", "b", "d"], "same key, at most 3, the unwanted one dropped");
+  assert.deepEqual(sent[1], ["k1", "e", "f"], "requests queued while busy join the next batch of their key");
+  assert.deepEqual(sent[2], ["k2", "x"]);
+});
+
+test("batcher falls back to one request per item when a batch fails", async () => {
+  const run = batcher<string, string>(
+    () => Promise.reject(new Error("old agent")),
+    (_key, item) => (item === "bad" ? Promise.reject(new Error(`no ${item}`)) : Promise.resolve(`${item}.`)),
+    10, 2,
+  );
+  const out = await Promise.all(["a", "bad", "c"].map((i) => run("k", i).catch((e) => e.message)));
+  assert.deepEqual(out, ["a.", "no bad", "c."]);
 });

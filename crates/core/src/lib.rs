@@ -201,6 +201,9 @@ fn run(req: Req) -> Result<Resp, String> {
         Req::Diff { repo, oid, path, old_path, context, ignore_ws, from } => {
             Resp::Diff(diff(&repo, &oid, &path, old_path.as_deref(), (context, ignore_ws), from.as_deref())?)
         }
+        Req::DiffBatch { repo, oid, files, context, ignore_ws, from } => {
+            Resp::Diffs(diff_batch(&repo, &oid, &files, (context, ignore_ws), from.as_deref())?)
+        }
         Req::LineLog { repo, oid, path, start, end, limit } => Resp::Log(line_log(&repo, &oid, &path, start, end, limit.min(MAX_PAGE))?),
         Req::Image { repo, rev, path } => Resp::Image(image(&repo, &rev, &path)?),
         Req::Tree { repo, oid, path } => Resp::Tree(tree(&repo, &oid, &path)?),
@@ -216,6 +219,7 @@ fn run(req: Req) -> Result<Resp, String> {
         Req::WorkDiff { repo, path, old_path, staged, untracked, conflicted, context, ignore_ws } => {
             Resp::Diff(work_diff(&repo, &path, old_path.as_deref(), (staged, untracked, conflicted), (context, ignore_ws))?)
         }
+        Req::WorkDiffBatch { repo, files, staged, context, ignore_ws } => Resp::Diffs(work_diff_batch(&repo, &files, staged, (context, ignore_ws))?),
         Req::Stage { repo, paths } => done(git_paths(&repo, &["--literal-pathspecs", "add", "-A"], &paths))?,
         Req::Unstage { repo, paths } => done(unstage(&repo, &paths))?,
         Req::Discard { repo, paths } => done(discard(&repo, &paths))?,
@@ -1179,7 +1183,7 @@ fn diff(
     check_oid(oid)?;
     let base = range_base(repo, oid, from)?;
     let unified = format!("-U{}", context.min(MAX_CONTEXT));
-    let mut args = vec!["--literal-pathspecs", "diff", "-M", "--no-color", "--no-ext-diff", "--no-textconv", &unified];
+    let mut args = vec![NO_QUOTE[0], NO_QUOTE[1], "--literal-pathspecs", "diff", PREFIXES[0], PREFIXES[1], "-M", "--no-color", "--no-ext-diff", "--no-textconv", &unified];
     if ignore_ws {
         args.push("-w");
     }
@@ -1187,6 +1191,114 @@ fn diff(
     args.extend(old_path);
     let (bytes, cut) = git_capped(repo, &args, PATCH_LIMIT, false)?;
     Ok(Patch { text: capped_text(bytes, cut), truncated: cut })
+}
+
+/// Diffs spell paths as they are (no octal escapes for non-ASCII names, whatever the user's setting): readable in
+/// the diff header, and a batch can find each file's section by its path. One-file and batch diffs match exactly.
+const NO_QUOTE: [&str; 2] = ["-c", "core.quotePath=false"];
+/// Always `a/` and `b/`, whatever diff.noprefix / diff.mnemonicPrefix / diff.srcPrefix say: batches find files by
+/// these headers, and line staging applies patches with `git apply -p1`.
+const PREFIXES: [&str; 2] = ["--src-prefix=a/", "--dst-prefix=b/"];
+const MAX_BATCH: usize = 200;
+// lossy UTF-8 and JSON escaping can grow output up to 6x: 8 MiB stays under the agent link's 64 MiB frame
+const BATCH_LIMIT: usize = 8 << 20;
+
+/// `diff` for several files of a commit in one git call.
+fn diff_batch(repo: &str, oid: &str, files: &[DiffTarget], (context, ignore_ws): (u32, bool), from: Option<&str>) -> Result<Vec<Patch>, String> {
+    check_oid(oid)?;
+    let base = range_base(repo, oid, from)?;
+    let unified = format!("-U{}", context.min(MAX_CONTEXT));
+    let mut args = vec![NO_QUOTE[0], NO_QUOTE[1], "--literal-pathspecs", "diff", PREFIXES[0], PREFIXES[1], "-M", "--no-color", "--no-ext-diff", "--no-textconv", &unified];
+    if ignore_ws {
+        args.push("-w");
+    }
+    args.extend([base.as_str(), oid]);
+    batched(repo, args, files, BATCH_LIMIT, |t| diff(repo, oid, &t.path, t.old_path.as_deref(), (context, ignore_ws), from))
+}
+
+/// `work_diff` for several tracked, unconflicted files (all staged or all unstaged) in one git call.
+fn work_diff_batch(repo: &str, files: &[DiffTarget], staged: bool, (context, ignore_ws): (u32, bool)) -> Result<Vec<Patch>, String> {
+    let unified = format!("-U{}", context.min(MAX_CONTEXT));
+    let mut args = vec![NO_QUOTE[0], NO_QUOTE[1], "--literal-pathspecs", "diff", PREFIXES[0], PREFIXES[1], "--no-color", "--no-ext-diff", "--no-textconv", &unified];
+    if ignore_ws {
+        args.push("-w");
+    }
+    if staged {
+        args.extend(["--cached", "-M"]);
+    }
+    batched(repo, args, files, BATCH_LIMIT, |t| work_diff(repo, &t.path, t.old_path.as_deref(), (staged, false, false), (context, ignore_ws)))
+}
+
+/// Runs one `git <args> -- <every path>` and hands each file its own section of the output, capped like a single
+/// diff. A file whose section cannot be told apart for sure falls back to `single`: a path git would quote or that
+/// makes the header ambiguous, a header matching more than one section, output cut at `limit` bytes, or no section
+/// at all (no textual change, or `-M` paired it differently in the batch than alone).
+fn batched(repo: &str, args: Vec<&str>, files: &[DiffTarget], limit: usize, single: impl Fn(&DiffTarget) -> Result<Patch, String>) -> Result<Vec<Patch>, String> {
+    if files.len() > MAX_BATCH {
+        return Err(format!("at most {MAX_BATCH} files per batch"));
+    }
+    if files.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut full = args;
+    full.push("--");
+    for t in files {
+        full.push(&t.path);
+        full.extend(t.old_path.as_deref());
+    }
+    let (bytes, cut) = git_capped(repo, &full, limit, false)?;
+    let sections = diff_sections(&bytes, cut);
+    files
+        .iter()
+        .map(|t| {
+            if !unquoted(&t.path) || t.old_path.as_deref().is_some_and(|o| !unquoted(o)) {
+                return single(t);
+            }
+            let heads = [Some(t.path.as_str()), t.old_path.as_deref()].map(|a| a.map(|a| format!("diff --git a/{a} b/{}", t.path)));
+            let mut found = sections.iter().filter(|(head, _)| heads.iter().flatten().any(|h| h.as_bytes() == *head));
+            match (found.next(), found.next()) {
+                (Some((_, body)), None) => {
+                    let cut = body.len() > PATCH_LIMIT;
+                    Ok(Patch { text: capped_text(body[..body.len().min(PATCH_LIMIT)].to_vec(), cut), truncated: cut })
+                }
+                _ => single(t),
+            }
+        })
+        .collect()
+}
+
+/// A path git writes as-is in a `diff --git` header with core.quotePath off (no `"`, backslash or control
+/// characters), and that cannot blur the header's `a/… b/…` split: git leaves spaces unquoted, so a path holding
+/// " b/" could make one file's header read as another's (`a/q b/q b/q b/q`).
+fn unquoted(p: &str) -> bool {
+    !p.contains(" b/") && !p.chars().any(|c| c == '"' || c == '\\' || c.is_control())
+}
+
+/// `git diff` output split at its `diff --git` lines: (header line, whole section including the header). When the
+/// output was cut, the last section is incomplete and left out. A diff line cannot start with "diff --git ": hunk
+/// lines start with ' ', '+', '-' or a backslash.
+fn diff_sections(out: &[u8], cut: bool) -> Vec<(&[u8], &[u8])> {
+    let mut starts: Vec<usize> = Vec::new();
+    let mut at = 0;
+    while at < out.len() {
+        if out[at..].starts_with(b"diff --git ") {
+            starts.push(at);
+        }
+        at += out[at..].iter().position(|&b| b == b'\n').map_or(out.len() - at, |n| n + 1);
+    }
+    let mut v: Vec<(&[u8], &[u8])> = starts
+        .iter()
+        .enumerate()
+        .map(|(i, &s)| {
+            let body = &out[s..starts.get(i + 1).copied().unwrap_or(out.len())];
+            let head = &body[..body.iter().position(|&b| b == b'\n').unwrap_or(body.len())];
+            (head, body)
+        })
+        .collect();
+    if cut {
+        v.pop();
+    }
+    v
 }
 
 fn tree(repo: &str, oid: &str, path: &str) -> Result<Vec<TreeEntry>, String> {
@@ -1760,7 +1872,7 @@ fn parse_status(out: &str) -> Status {
 
 fn work_diff(repo: &str, path: &str, old_path: Option<&str>, (staged, untracked, conflicted): (bool, bool, bool), (context, ignore_ws): (u32, bool)) -> Result<Patch, String> {
     let unified = format!("-U{}", context.min(MAX_CONTEXT));
-    let mut args = vec!["--literal-pathspecs", "diff", "--no-color", "--no-ext-diff", "--no-textconv", &unified];
+    let mut args = vec![NO_QUOTE[0], NO_QUOTE[1], "--literal-pathspecs", "diff", PREFIXES[0], PREFIXES[1], "--no-color", "--no-ext-diff", "--no-textconv", &unified];
     if ignore_ws {
         args.push("-w");
     }
@@ -2849,6 +2961,39 @@ mod tests {
         let out = patch(d, std::slice::from_ref(&unrelated)).unwrap();
         assert_eq!(subjects(&out), ["other root"]);
         assert!(am_reaches(&unrelated, &out), "{out}");
+    }
+
+    #[test]
+    fn batch_cut_at_its_limit_falls_back_per_file() {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path().to_str().unwrap();
+        let g = |args: &[&str]| assert!(Command::new("git").args(["-C", d, "-c", "user.name=T", "-c", "user.email=t@e.x"]).args(args).status().unwrap().success());
+        g(&["init", "-q"]);
+        let names: Vec<String> = (0..6).map(|i| format!("f{i}.txt")).collect();
+        for n in &names {
+            std::fs::write(t.path().join(n), "same\n".repeat(5)).unwrap();
+        }
+        g(&["add", "-A"]);
+        g(&["commit", "-q", "-m", "base"]);
+        for n in &names {
+            std::fs::write(t.path().join(n), format!("{}{n} changed\n", "same\n".repeat(5))).unwrap();
+        }
+        let files: Vec<DiffTarget> = names.iter().map(|n| DiffTarget { path: n.clone(), old_path: None }).collect();
+        let args = vec![NO_QUOTE[0], NO_QUOTE[1], "--literal-pathspecs", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "-U3"];
+        let one = |f: &DiffTarget| work_diff(d, &f.path, None, (false, false, false), (3, false));
+        let whole: usize = files.iter().map(|f| one(f).unwrap().text.len()).sum();
+        // cut halfway: the files before the cut come from their sections, the cut one and the rest from `single`
+        let singles = std::cell::Cell::new(0);
+        let got = batched(d, args.clone(), &files, whole / 2, |f| { singles.set(singles.get() + 1); one(f) }).unwrap();
+        for (f, p) in files.iter().zip(&got) {
+            assert_eq!(p, &one(f).unwrap(), "{}", f.path);
+        }
+        assert!(singles.get() >= 3 && singles.get() < files.len(), "fell back only from the cut on ({})", singles.get());
+        // not cut: no fallback at all
+        singles.set(0);
+        let got = batched(d, args, &files, whole * 2, |f| { singles.set(singles.get() + 1); one(f) }).unwrap();
+        assert_eq!(singles.get(), 0);
+        assert!(got.iter().zip(&files).all(|(p, f)| p.text.contains(&format!("+{} changed", f.path))));
     }
 
     #[test]

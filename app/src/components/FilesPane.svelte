@@ -13,11 +13,11 @@
   import type { Tab } from "../lib/state.svelte";
   import type { Commit, Detail, Status, WorkFile } from "../lib/types";
   import FileTree from "./FileTree.svelte";
+  import VRows from "./VRows.svelte";
   import { showContextMenu } from "../lib/mainMenu";
   import { FILE, commitFileMenu, workFileMenu } from "../lib/contextMenus";
   import { runCommand } from "../lib/commands";
 
-  const CAP = 1000; // rows per list
   let { tab, mode = $bindable(), filter = false, onfilterclose = () => {}, work, showWork, commit, from, treeOid, current, onworkfile, oncommitfile, onopen }: {
     tab: Tab;
     mode: "changes" | "tree";
@@ -130,9 +130,11 @@
         {#if list.length}
           {@render sec(key, title, shown.length)}
           {#if !closed.has(key)}
-            {#each shown.slice(0, CAP) as f (f.path)}
-              <button class="fr" class:sel={current === `${staged ? "s" : "u"}:${f.path}`} onclick={() => onworkfile(f.path, staged)} oncontextmenu={(e) => menu(e, workFileMenu(f, staged))} aria-label={f.path} {...slide(`${staged ? "s" : "u"}:${f.path}`)}>{@render path(f.path, `${staged ? "s" : "u"}:${f.path}`)}</button>
-            {/each}
+            <VRows items={shown} key={(f) => f.path}>
+              {#snippet row(f)}
+                <button class="fr" class:sel={current === `${staged ? "s" : "u"}:${f.path}`} onclick={() => onworkfile(f.path, staged)} oncontextmenu={(e) => menu(e, workFileMenu(f, staged))} aria-label={f.path} {...slide(`${staged ? "s" : "u"}:${f.path}`)}>{@render path(f.path, `${staged ? "s" : "u"}:${f.path}`)}</button>
+              {/snippet}
+            </VRows>
           {/if}
         {/if}
       {/each}
@@ -143,17 +145,20 @@
         {@const shown = detail.files.filter((f) => match(f.path))}
         {@render sec("changes", "CHANGES", shown.length)}
         {#if !closed.has("changes")}
-          {#each shown.slice(0, CAP) as f (f.path)}
-            <button class="fr" class:sel={current === `c:${f.path}`} onclick={() => oncommitfile(f.path)} oncontextmenu={(e) => menu(e, commitFileMenu(f, commit.oid, from?.oid ?? null, false))} aria-label={f.path} {...slide(`c:${f.path}`)}>{@render path(f.path, `c:${f.path}`)}</button>
-          {/each}
+          <VRows items={shown} key={(f) => f.path}>
+            {#snippet row(f)}
+              <button class="fr" class:sel={current === `c:${f.path}`} onclick={() => oncommitfile(f.path)} oncontextmenu={(e) => menu(e, commitFileMenu(f, commit.oid, from?.oid ?? null, false))} aria-label={f.path} {...slide(`c:${f.path}`)}>{@render path(f.path, `c:${f.path}`)}</button>
+            {/snippet}
+          </VRows>
         {/if}
       {/if}
     {:else if treeOid}
       {@render sec("tree", "TREE", found ? found.length : all ? all.length : "…")}
       {#if !closed.has("tree")}
         {#if found}
-          {#each found.slice(0, CAP) as p (p)}<button class="fr" class:sel={treeSel === p} onclick={() => onopen(p)} oncontextmenu={(e) => treeMenu(e, p)} aria-label={p} {...slide(p)}>{@render path(p, p)}</button>{/each}
-          {#if found.length > CAP}<p class="hint pad">+{found.length - CAP} more: refine the filter</p>{/if}
+          <VRows items={found} key={(p) => p}>
+            {#snippet row(p)}<button class="fr" class:sel={treeSel === p} onclick={() => onopen(p)} oncontextmenu={(e) => treeMenu(e, p)} aria-label={p} {...slide(p)}>{@render path(p, p)}</button>{/snippet}
+          </VRows>
         {:else}
           <FileTree {tab} oid={treeOid} reveal={treeSel} selected={treeSel} {onopen} oncontext={treeMenu} />
         {/if}

@@ -9,7 +9,7 @@
   import { buildPatch, isBinaryPatch, parseDiff, type DiffRow, type PatchMode } from "../lib/diff";
   import type { Tab } from "../lib/state.svelte";
   import type { FileRev, WorkFile } from "../lib/types";
-  import { DIFF_FIRST, SKIPPED, diffQueue, estimateHeight } from "../lib/lazy";
+  import { DIFF_FIRST, SKIPPED, estimateHeight } from "../lib/lazy";
   import { lazyBody } from "../lib/lazyBody";
   import { tabScope } from "../lib/tabScope";
   import Diff from "./Diff.svelte";
@@ -63,7 +63,7 @@
     try {
       // waits its turn (3 at a time); dropped if the body scrolled away or the request went stale meanwhile
       const args = [tab.location, tab.path, file.path, file.old_path, staged, untracked, conflicted, app.diff.context, app.diff.ignoreWs] as const;
-      const p = await diffQueue(() => api.workDiff(...args), () => alive && near && want === k);
+      const p = await api.workDiffLazy(...args, () => alive && near && want === k);
       if (k !== want) return;
       if (p.text === patch && status === "ready") { got = k; return; } // reloaded for an edit that did not touch this file
       patch = p.text;

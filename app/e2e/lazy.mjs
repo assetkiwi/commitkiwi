@@ -135,7 +135,15 @@ assert.ok(await dom() < 40_000, `still bounded after scrolling (${await dom()})`
 
 // ---- picking a file in the Files column opens it, mounted, in its own tab
 await view.getByRole("tab", { name: "Files", exact: true }).click();
-await view.locator(".filespane .fr", { hasText: "f120.php" }).click();
+// rows are windowed: scroll row 120 into the rendered window first (again until the list has measured its rows:
+// before that it is only as tall as its first rows, and the scroll is clamped)
+await page.waitForFunction(() => {
+  const el = document.querySelector(".tabview:not(.off) .filespane .fbody"), row = el?.querySelector(".fr");
+  if (!row) return false;
+  el.scrollTop = row.offsetHeight * 115;
+  return !!el.querySelector('.fr[aria-label="big/f120.php"]');
+}, null, { timeout: 3000 });
+await view.locator('.filespane .fr[aria-label="big/f120.php"]').click();
 await wd.locator(".file .diff").waitFor();
 assert.equal(await wd.locator(".file").count(), 1);
 await view.getByRole("tab", { name: "Summary" }).click();
@@ -154,6 +162,9 @@ await view.locator(".workrow .s", { hasText: "1 staged file, 299 unstaged files"
 await view.locator(".row .rb .s", { hasText: "Move DDEV" }).first().click();
 const cd = view.locator(".details:not(.work)");
 await cd.locator(".kv").waitFor();
+await cd.locator(".file > h3").first().waitFor();
+assert.ok(await cd.locator(".file > h3").count() < 120, `closed cards windowed (${await cd.locator(".file > h3").count()})`);
+assert.equal(await cd.getByRole("button", { name: /more of/ }).count(), 0, "no paging");
 await cd.getByRole("button", { name: "Expand all" }).click();
 await cd.locator(".file .diff").first().waitFor();
 await page.waitForTimeout(500);

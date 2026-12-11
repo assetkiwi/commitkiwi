@@ -5,7 +5,7 @@
   import { buildPatch, hunkRange, isBinaryPatch, parseDiff, type DiffRow } from "../lib/diff";
   import { app, type Tab } from "../lib/state.svelte";
   import type { Commit, FileChange } from "../lib/types";
-  import { DIFF_FIRST, SKIPPED, diffQueue, estimateHeight, estimateRows } from "../lib/lazy";
+  import { DIFF_FIRST, SKIPPED, estimateHeight, estimateRows } from "../lib/lazy";
   import { lazyBody } from "../lib/lazyBody";
   import { tabScope } from "../lib/tabScope";
   import Diff from "./Diff.svelte";
@@ -51,7 +51,7 @@
     asked = k;
     try {
       const args = [tab.location, tab.path, oid, file.path, file.old_path, context, ignoreWs, from] as const;
-      const p = await diffQueue(() => api.diff(...args), () => alive && near && want === k);
+      const p = await api.diffLazy(...args, () => alive && near && want === k);
       if (k !== want) return;
       got = k;
       sides = undefined;

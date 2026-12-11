@@ -345,6 +345,15 @@ export async function mockRpc(location: string, req: Req): Promise<any> {
         { path: "assets/font.woff2", old_path: null, status: "M", adds: null, dels: null },
       ] } };
   }
+  // batches: each file answered as its one-file request would be (the real backend's batches match those exactly)
+  if ("DiffBatch" in req) {
+    const b = req.DiffBatch;
+    return { Diffs: await Promise.all(b.files.map(async (f) => (await mockRpc(location, { Diff: { repo: b.repo, oid: b.oid, path: f.path, old_path: f.old_path, context: b.context, ignore_ws: b.ignore_ws, from: b.from } })).Diff)) };
+  }
+  if ("WorkDiffBatch" in req) {
+    const b = req.WorkDiffBatch;
+    return { Diffs: await Promise.all(b.files.map(async (f) => (await mockRpc(location, { WorkDiff: { repo: b.repo, path: f.path, old_path: f.old_path, staged: b.staged, untracked: false, conflicted: false, context: b.context, ignore_ws: b.ignore_ws } })).Diff)) };
+  }
   if ("Diff" in req) {
     const { path: p, context, ignore_ws } = req.Diff;
     wm.__mockDiffCalls.push({ path: p, context, ignore_ws });
@@ -367,7 +376,9 @@ export async function mockRpc(location: string, req: Req): Promise<any> {
   if ("Files" in req) return { Files: ["README.md", "composer.json", "src/Controller/Home.php", "src/index.php", "vendor"] };
   if ("Tree" in req) {
     const p = req.Tree.path;
-    if (p === "") return { Tree: [{ name: "src", kind: "tree", size: null }, { name: "vendor", kind: "commit", size: null }, { name: "README.md", kind: "blob", size: 812 }, { name: "composer.json", kind: "blob", size: 2048 }] };
+    // `__mockBig`: a big/ folder holding every big file (one huge directory for the Tree)
+    if (p === "") return { Tree: [{ name: "src", kind: "tree", size: null }, ...(BIG ? [{ name: "big", kind: "tree", size: null }] : []), { name: "vendor", kind: "commit", size: null }, { name: "README.md", kind: "blob", size: 812 }, { name: "composer.json", kind: "blob", size: 2048 }] };
+    if (BIG && p === "big") return { Tree: BIG_FILES.map((f) => ({ name: f.slice(4), kind: "blob", size: 100 })) };
     if (p === "src") return { Tree: [{ name: "Controller", kind: "tree", size: null }, { name: "index.php", kind: "blob", size: 400 }] };
     if (p === "src/Controller") return { Tree: [{ name: "Home.php", kind: "blob", size: 900 }] };
     throw `fatal: path '${p}' does not exist`;
