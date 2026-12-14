@@ -18,7 +18,7 @@
     tab: Tab; file: WorkFile; staged: boolean;
     /** bump to reload the diff (status poll saw a change) */
     version: number;
-    onchanged: () => void;
+    onchanged: () => Promise<void>;
   } = $props();
 
   let patch = $state("");
@@ -109,8 +109,9 @@
       if (e !== CANCELLED) error = String(e);
     }
     confirming = false;
-    await load();
-    onchanged();
+    // status first: when the last hunk went, the whole file block leaves instead of showing an empty card first
+    await onchanged();
+    if (alive) await load();
   }
 </script>
 
