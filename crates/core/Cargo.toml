@@ -7,7 +7,7 @@ publish.workspace = true
 
 [dependencies]
 base64 = "0.23.1"
-commitkiwi-protocol = { version = "0.1.0", path = "../protocol" }
+commitkiwi-protocol = { version = "0.2.1", path = "../protocol" }
 libc = "0.2"
 notify = { version = "8.2", default-features = false, features = ["macos_fsevent"] }
 

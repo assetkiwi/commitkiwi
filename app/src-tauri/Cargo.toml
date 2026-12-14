@@ -9,9 +9,9 @@ publish.workspace = true
 tauri-build = { version = "2.7.4", features = [] }
 
 [dependencies]
-commitkiwi-protocol = { version = "0.1.0", path = "../../crates/protocol" }
-commitkiwi-runner = { version = "0.1.0", path = "../../crates/runner" }
-commitkiwi-llm = { version = "0.1.0", path = "../../crates/llm" }
+commitkiwi-protocol = { version = "0.2.1", path = "../../crates/protocol" }
+commitkiwi-runner = { version = "0.2.1", path = "../../crates/runner" }
+commitkiwi-llm = { version = "0.2.1", path = "../../crates/llm" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 tauri = { version = "2.12.5", features = [] }
